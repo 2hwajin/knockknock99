@@ -1045,3 +1045,14 @@ begin
 end $$;
 revoke all on function public.delete_my_account() from public, anon;
 grant execute on function public.delete_my_account() to authenticated;
+
+-- ═════════════════ 10) 테이블 권한 보강 ═════════════════
+-- 새 Supabase 프로젝트는 public 테이블에 로그인 사용자(authenticated) 권한을 자동으로 주지 않을 수 있습니다.
+-- ("permission denied for table profiles" / Hint: GRANT SELECT ON public.profiles TO authenticated)
+-- 아래는 앱이 쓰는 만큼만 명시적으로 허용합니다. 어떤 행을 볼 수 있는지는 위의 RLS 정책이 그대로 결정합니다.
+-- (기존에 열어 둔 컬럼 단위 권한은 건드리지 않습니다. 여러 번 실행해도 안전합니다.)
+grant select, insert, update, delete on public.records to authenticated;
+grant select on public.profiles to authenticated;
+grant select, insert, delete on public.mate_links to authenticated;
+grant select, insert, delete on public.group_members, public.group_proposals, public.group_votes, public.user_blocks to authenticated;
+grant select, delete on public.group_messages, public.group_comments to authenticated;
