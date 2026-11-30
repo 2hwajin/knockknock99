@@ -188,6 +188,17 @@ const dbToApp = (db, sub = "") => {                    // 대분류(+소분류) 
   return hit ? hit.cat : "기타";
 };
 const SUBS = (() => { const m = {}; for (const h of HB_BASE) if (h.sub) (m[h.cat] = m[h.cat] || new Set()).add(h.sub); return Object.fromEntries(Object.entries(m).map(([k, v]) => [k, [...v]])); })();
+/* 소분류 = 그 분야의 구체적인 취미 이름(물레 도예, 핸드빌딩, 뜨개질 …). 사전의 세부 묶음이 2개 이상이면 묶음별로 나눠 보여 줍니다. */
+function subOptions(cat, extra) {
+  const groups = new Map();
+  for (const h of Hobby.all()) if (h.cat === cat) { const g = h.mine ? "내가 등록한 취미" : (h.sub || ""); (groups.get(g) || groups.set(g, []).get(g)).push(h.name); }
+  if (extra && ![...groups.values()].some(a => a.includes(extra))) { const g = groups.get("이전 기록") || groups.set("이전 기록", []).get("이전 기록"); g.push(extra); }
+  return [...groups.entries()].map(([g, names]) => ({ g, names: [...new Set(names)] }));
+}
+function subSelectHTML(id, cat, cur, firstLabel) {
+  const gs = subOptions(cat, cur), multi = gs.length > 1;
+  return `<select id="${id}" aria-label="소분류" ${cat && gs.length ? "" : "disabled"}><option value="">${firstLabel}</option>${gs.map(({ g, names }) => { const o = names.map(n => `<option ${n === cur ? "selected" : ""}>${esc(n)}</option>`).join(""); return multi && g ? `<optgroup label="${esc(g)}">${o}</optgroup>` : o; }).join("")}</select>`;
+}
 const FavCats = {                                       // 즐겨찾기 카테고리 (이 기기 + 로그인 시 계정 메타데이터)
   get() { return jget("kk_favcats", []).filter(c => c in CAT_ICON); },
   set(list) { jset("kk_favcats", list); if (sb && session) { try { sb.auth.updateUser({ data: { favcats: list } }); } catch {} } },
@@ -286,6 +297,12 @@ function openHobbyForm(prefill, done) {
 
 /* ---------- 일기 문장 (말투 3종) ---------- */
 const TONES = { emotional: "감성적", plain: "담백한", funny: "유머러스" };
+const TONE_EX = {
+  emotional: "물레 위에서 천천히 돌아가는 흙처럼, 오늘의 마음도 둥글게 빚어졌다.",
+  plain: "물레 도예를 했다. 손에 흙이 익어서 처음보다 한결 편했다.",
+  funny: "물레가 나를 돌리는 건지 내가 돌리는 건지 모르겠지만, 일단 컵은 완성했다.",
+};
+const toneExHTML = k => `<div class="tone-ex" id="tone-ex"><span class="muted">예시 · ${esc(TONES[k])} 말투</span><div>“${esc(TONE_EX[k])}”</div></div>`;
 const getTone = () => { const t = localStorage.getItem("kk_tone"); return TONES[t] ? t : "emotional"; };
 const hsh = s => { let h = 2166136261; for (const c of String(s)) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); } return h >>> 0; };
 const hasBatchim = w => { const c = String(w).charCodeAt(String(w).length - 1); return c >= 0xAC00 && c <= 0xD7A3 && (c - 0xAC00) % 28 !== 0; };
@@ -315,7 +332,13 @@ function composeJournal({ words, memo, category, tone, seedKey }) {
   const feel = { hard: "땀 맺힌", proud: "뿌듯한", sad: "아쉬움이 남은", joy: "설레는", calm: "차분한" }[mood];
   const word = { hard: "힘들었지만 해냈다", proud: "뿌듯했다", sad: "조금 아쉬웠다", joy: "즐거웠다", calm: "괜찮았다" }[mood];
   const h = hsh(seedKey + "|" + tone), pick = arr => arr[h % arr.length];
-  const clause = m.trim().split(/[.!?\n]/)[0].trim().slice(0, 16), memoTail = clause.length >= 4 && h % 3 === 0 ? ` ‘${clause}’` : "";
+  const clause = m.trim().split(/[.!?\n]/)[0].trim().replace(/[~…]+$/, "").slice(0, 30), memoTail = clause.length >= 4 && h % 3 === 0 ? ` ‘${clause}’` : "";
+  if (clause.length >= 2) {                           // 활동 메모가 있으면 항상 그 내용을 문장에 담는다
+    const mi = h % 2;
+    if (tone === "plain") return [`${clause}. ${jo(t, "을", "를")} 하며 ${word}.`, `${t}에 쓴 시간. ${clause}. ${word}.`][mi];
+    if (tone === "funny") return [`${clause}. ${jo(t, "이", "가")} 나를 키우는 중이다.`, `${t} 하다 보니 ${clause}. 이 맛에 취미한다.`][mi];
+    return [`${clause} — ${t}${wg(t)} 함께한 ${feel} 시간이 오래 남는다.`, `${t}${wg(t)} 보낸 ${feel} 하루, ${clause}.`][mi];
+  }
   let list;
   if (tone === "plain") list = [
     `오늘은 ${t}에 시간을 썼다. ${word}.`, `${t}, 오늘의 기록. ${word}.${memoTail}`, `${jo(t, "을", "를")} 했다. 생각보다 ${word}.`,
@@ -339,10 +362,13 @@ let aiRemaining = null;                                // 서버가 알려주는
 async function analyze({ keywords, memo, photo }) {
   if (!navigator.onLine) throw new Error("offline");
   if (sb && session && CFG.AI_FUNCTION) {              // Supabase Edge Function -> Claude
-    const { data, error } = await sb.functions.invoke(CFG.AI_FUNCTION, { body: { keywords, memo, photo, tone: getTone(), hints: matchHobbies(keywords + " " + memo, 5).map(h => h.name) } });
+    const { data, error } = await sb.functions.invoke(CFG.AI_FUNCTION, { body: { keywords, memo, photo, tone: getTone(), hints: matchHobbies(keywords + " " + memo, 5).map(h => ({ name: h.name, cat: h.cat })) } });
     if (error) {
       if (error.context?.status === 429) return { ...localAnalyze({ keywords, memo }), quota: await quotaKind(error) };   // 일일 한도 초과 -> 간이 분석으로 대체
-      throw error;
+      // 네트워크가 아닌 서버 오류(함수 미배포·API 키·모델 오류 등)는 기록을 막지 않고 간이 분석으로 대체하고 원인을 보여 줍니다
+      let why = ""; try { const j = await error.context.clone().json(); why = j?.error || j?.message || ""; } catch { try { why = await error.context.clone().text(); } catch {} }
+      const st = error.context?.status; console.warn("AI function error", st, why, error);
+      return { ...localAnalyze({ keywords, memo }), fallback: `${st ? "상태 " + st : error.name || "연결 실패"}${why ? " · " + String(why).slice(0, 80) : ""}` };
     }
     aiRemaining = typeof data?.remaining === "number" ? data.remaining : null;
     return normalizeAI(data);
@@ -459,6 +485,7 @@ function renderRecord() {
     <div style="display:flex;justify-content:space-between;align-items:center"><h2>오늘의 기록</h2><button class="icon-btn" id="close" aria-label="닫기">✕</button></div>
     ${showRestore ? `<div class="banner">이어서 쓸까요? 작성하던 기록이 있어요.<div class="row"><button class="btn small" id="restore">이어서 쓰기</button><button class="btn ghost small" id="discard">삭제</button></div></div>` : ""}
     <div id="net"></div>
+    <div class="two"><div class="col">
     <label for="f-date">활동 날짜</label><input type="date" id="f-date" value="${esc(draft.date)}">
     <label for="f-kw">핵심 키워드 <small>(필수 · 공백으로 구분)</small></label>
     <input type="text" id="f-kw" placeholder="예: 도자기 물레 첫작품" value="${esc(draft.keywords)}" autocomplete="off">
@@ -466,12 +493,13 @@ function renderRecord() {
     <label>분류 <small>(선택 · 비워 두면 AI가 골라요)</small></label>
     <div class="chips" id="fav-chips">${FavCats.get().map(c => `<span class="chip ${draft.cat === c ? "sel" : ""}" data-fav="${esc(c)}">★ ${esc(c)}</span>`).join("") || `<span class="muted">대분류 옆 ★ 버튼으로 즐겨찾기를 만들 수 있어요</span>`}</div>
     <div class="row2 catrow"><select id="f-cat" aria-label="대분류"><option value="">대분류</option>${Object.keys(CAT_ICON).map(c => `<option ${c === draft.cat ? "selected" : ""}>${c}</option>`).join("")}</select>
-      <select id="f-sub" aria-label="소분류" ${draft.cat && (SUBS[draft.cat] || []).length ? "" : "disabled"}><option value="">소분류</option>${(SUBS[draft.cat] || []).map(s => `<option ${s === draft.sub ? "selected" : ""}>${esc(s)}</option>`).join("")}</select>
+      ${subSelectHTML("f-sub", draft.cat, draft.sub, "소분류 (구체적인 취미)")}
       <button class="icon-btn sm" id="fav-toggle" type="button" aria-label="즐겨찾기 카테고리 추가/해제" ${draft.cat ? "" : "disabled"}>${FavCats.get().includes(draft.cat) ? "★" : "☆"}</button></div>
     <details class="more" ${draft.minutes || draft.cost || draft.with ? "open" : ""}><summary>시간 · 금액 · 함께한 사람 <small>(선택)</small></summary>
       <div class="row2"><div><label for="f-min">시간(분)</label><input type="number" id="f-min" inputmode="numeric" min="0" max="1440" placeholder="예: 90" value="${esc(draft.minutes)}"></div>
         <div><label for="f-cost">금액(원)</label><input type="number" id="f-cost" inputmode="numeric" min="0" max="100000000" placeholder="예: 25000" value="${esc(draft.cost)}"></div></div>
       <label for="f-with">함께한 사람 <small>(쉼표로 구분, 5명까지)</small></label><input type="text" id="f-with" maxlength="120" placeholder="예: 민지, 준호" value="${esc(draft.with)}" autocomplete="off"></details>
+    </div><div class="col">
     <label>활동 사진 <small>(선택)</small></label>
     <div class="photo-box ${draft.photo ? "" : "empty"}" id="photo-box">${draft.photo ? `<img src="${draft.photo}" alt="">` : "탭해서 사진 추가<br><small>사진 없이 글로만 남겨도 괜찮아요</small>"}</div>
     <input type="file" id="f-photo" accept="image/*" hidden>
@@ -479,7 +507,9 @@ function renderRecord() {
     <label for="f-memo">활동 메모 <small>(선택)</small></label>
     <textarea id="f-memo" placeholder="그날의 분위기나 감정을 적어보세요">${esc(draft.memo)}</textarea>
     <label>일지 말투</label>
-    <div class="chips" id="tone-chips">${Object.entries(TONES).map(([k, l]) => `<span class="chip ${getTone() === k ? "sel" : ""}" data-tone="${k}">${l}</span>`).join("")}</div>
+    <div class="chips" id="tone-chips">${Object.entries(TONES).map(([k, l]) => `<span class="chip ${getTone() === k ? "sel" : ""}" data-tone="${k}">${l}</span>`).join("")}</div>${toneExHTML(getTone())}
+    <details class="more"><summary>말투별 예시 모두 보기</summary>${Object.keys(TONES).map(k => `<div class="tone-ex"><span class="muted">${esc(TONES[k])}</span><div>“${esc(TONE_EX[k])}”</div></div>`).join("")}</details>
+    </div></div>
     <div style="height:14px"></div>
     <button class="btn" id="analyze" ${draft.status === "loading" ? "disabled" : ""}>${draft.status === "loading" ? "분석 중…" : draft.preview ? "다시 분석하기" : "AI로 일지 만들기"}</button>
     <div id="preview-area"></div>`;
@@ -492,7 +522,7 @@ function renderRecord() {
   $("#f-kw").oninput = e => { draft.keywords = e.target.value; e.target.classList.remove("invalid"); backup(); updateKwHint(); };
   $("#f-memo").oninput = e => { draft.memo = e.target.value; backup(); };
   $("#f-cat").onchange = e => { draft.cat = e.target.value; draft.sub = ""; if (draft.preview) { draft.preview.category = draft.cat || draft.preview.category; draft.dirty.category = !!draft.cat; } backup(); renderRecord(); };
-  $("#f-sub").onchange = e => { draft.sub = e.target.value; backup(); };
+  $("#f-sub").onchange = e => { draft.sub = e.target.value; if (draft.sub && !draft.keywords.trim()) { draft.keywords = draft.sub; $("#f-kw").value = draft.sub; updateKwHint(); } backup(); };
   $("#fav-toggle").onclick = () => { if (!draft.cat) return; const on = FavCats.toggle(draft.cat); toast(on ? `${draft.cat} 즐겨찾기에 추가했어요` : `${draft.cat} 즐겨찾기에서 뺐어요`); renderRecord(); };
   document.querySelectorAll("#fav-chips [data-fav]").forEach(c => c.onclick = () => { draft.cat = draft.cat === c.dataset.fav ? "" : c.dataset.fav; draft.sub = ""; if (draft.preview && draft.cat) { draft.preview.category = draft.cat; draft.dirty.category = true; } backup(); renderRecord(); });
   $("#f-min").oninput = e => { draft.minutes = e.target.value; backup(); };
@@ -503,7 +533,7 @@ function renderRecord() {
   const pd = $("#photo-del"); if (pd) pd.onclick = () => { draft.photo = null; backup(); renderRecord(); };
   $("#analyze").onclick = runAnalyze;
   document.querySelectorAll("#tone-chips [data-tone]").forEach(c => c.onclick = () => {
-    localStorage.setItem("kk_tone", c.dataset.tone); document.querySelectorAll("#tone-chips .chip").forEach(x => x.classList.toggle("sel", x === c));
+    localStorage.setItem("kk_tone", c.dataset.tone); document.querySelectorAll("#tone-chips .chip").forEach(x => x.classList.toggle("sel", x === c)); $("#tone-ex").outerHTML = toneExHTML(c.dataset.tone);
     if (draft.preview && !draft.dirty.journal) toast("말투를 바꿨어요. ‘다시 분석하기’를 누르면 반영돼요", 2800);
   });
   updateKwHint(); renderPreview(); renderNet();
@@ -527,7 +557,7 @@ function updateKwHint() {
 function renderNet() {
   const n = $("#net"); if (!n) return;
   if (draft.status === "error") {
-    n.innerHTML = `<div class="err"><b>네트워크 연결이 불안정해요</b><div class="muted">잠시 후 다시 시도하거나, 직접 작성할 수 있어요.</div>
+    n.innerHTML = `<div class="err"><b>인터넷에 연결되어 있지 않아요</b><div class="muted">연결을 확인한 뒤 다시 시도하거나, 직접 작성할 수 있어요.</div>
       <div class="row"><button class="btn small" id="retry">다시 시도</button><button class="btn ghost small" id="manual">직접 작성으로 전환</button></div></div>`;
     $("#retry").onclick = runAnalyze;
     $("#manual").onclick = () => { draft.manual = true; draft.status = "idle"; draft.preview = draft.preview || { category: "기타", tags: parseKeywords(draft.keywords).slice(0, 5), journal: "" }; draft.analyzedKeywords = draft.keywords; backup(); renderRecord(); };
@@ -543,7 +573,9 @@ async function runAnalyze() {
   try {
     const ai = await analyze({ keywords: draft.keywords, memo: draft.memo, photo: draft.photo });
     mergeAI(ai); draft.status = "ready"; draft.partial = ai.partial;
-    if (ai.quota) toast(ai.quota === "service" ? "지금 AI 이용자가 많아 잠시 쉬고 있어요. 간이 분석으로 만들었어요(내 한도는 그대로예요)" : "오늘의 AI 분석 한도를 모두 써서 간이 분석으로 만들었어요", 4500);
+    draft.aiNote = ai.fallback || "";
+    if (ai.fallback) toast("AI 서버에서 답을 받지 못해 간이 분석으로 만들었어요. 직접 고쳐 쓸 수 있어요.", 4500);
+    else if (ai.quota) toast(ai.quota === "service" ? "지금 AI 이용자가 많아 잠시 쉬고 있어요. 간이 분석으로 만들었어요(내 한도는 그대로예요)" : "오늘의 AI 분석 한도를 모두 써서 간이 분석으로 만들었어요", 4500);
     else if (aiRemaining != null && aiRemaining <= 3) toast(`오늘 AI 분석이 ${aiRemaining}번 남았어요`, 3000);
   } catch { draft.status = "error"; }
   backup(); renderRecord();
@@ -566,6 +598,7 @@ function renderPreview() {
   const p = draft.preview;
   const preview = { ...p, date: draft.date, photo: draft.photo };
   a.innerHTML = `<h3>다이어리 미리보기</h3>
+    ${draft.aiNote ? `<div class="tip">AI 연결 문제: ${esc(draft.aiNote)} — 간이 분석 결과예요.</div>` : ""}
     ${draft.partial ? `<div class="tip">일부만 인식했어요. 키워드를 조금 더 구체적으로 추가하면 더 정확해져요.</div>` : ""}
     <div class="diary ${draft.photo ? "" : "nopic"}">${draft.photo ? `<div class="pic"><img src="${draft.photo}" alt=""></div>` : ""}
       <div class="body"><div class="meta"><span>${esc(draft.date)}</span>
@@ -596,9 +629,10 @@ async function saveRecord() {
   if (mins !== "" && !(+mins >= 0 && +mins <= 1440)) { draft.saving = false; toast("시간은 0~1440분 사이로 입력해 주세요"); return renderPreview(); }
   if (cost !== "" && !(+cost >= 0 && +cost <= 100000000)) { draft.saving = false; toast("금액은 0~1억 원 사이로 입력해 주세요"); return renderPreview(); }
   if (bannedHit(comp)) { draft.saving = false; toast(BAN_MSG); return renderPreview(); }
-  const autoSub = draft.sub || (() => { const h = matchHobbies(draft.keywords + " " + draft.memo, 1)[0]; return h && h.cat === draft.preview.category ? h.sub || "" : ""; })();
+  const picked = draft.sub && Hobby.all().some(h => h.name === draft.sub) ? draft.sub : "";          // 고른 소분류(구체적인 취미)가 곧 취미 이름
+  const autoSub = draft.sub || (() => { const h = matchHobbies(draft.keywords + " " + draft.memo, 1)[0]; return h && h.cat === draft.preview.category ? h.name : ""; })();
   const rec = { client_record_id: draft.client_record_id, date: draft.date, keywords: draft.keywords, memo: draft.memo, photo: draft.photo, category: draft.preview.category, tags: draft.preview.tags, journal: draft.preview.journal,
-    hobby: (matchHobbies(draft.keywords || "", 1)[0] || {}).name || null, subcategory: autoSub || null, minutes: mins === "" ? null : Math.round(+mins), cost: cost === "" ? null : Math.round(+cost), companions: comp };
+    hobby: picked || (matchHobbies(draft.keywords || "", 1)[0] || {}).name || null, subcategory: autoSub || null, minutes: mins === "" ? null : Math.round(+mins), cost: cost === "" ? null : Math.round(+cost), companions: comp };
   try {
     await Store.upsert(rec);                          // 응답 유실 후 재시도해도 같은 id -> 중복 없음
     draft.status = "saved"; localStorage.removeItem(K.DRAFT);
@@ -618,19 +652,21 @@ function openDetail(id) {
     $("#d-edit", root).onclick = () => {
       close();
       modal(`<h2>기록 수정</h2><label>카테고리</label><select id="e-cat">${Object.keys(CAT_ICON).map(c => `<option ${c === r.category ? "selected" : ""}>${c}</option>`).join("")}</select>
-        <label>소분류</label><select id="e-sub"><option value="">없음</option>${[...new Set([...(SUBS[r.category] || []), r.subcategory].filter(Boolean))].map(s => `<option ${s === r.subcategory ? "selected" : ""}>${esc(s)}</option>`).join("")}</select>
+        <label>소분류</label>${subSelectHTML("e-sub", r.category, r.subcategory, "없음")}
         <label>일지</label><textarea id="e-j">${esc(r.journal)}</textarea>
         <div class="row2"><div><label for="e-min">시간(분)</label><input type="number" id="e-min" min="0" max="1440" value="${r.minutes ?? ""}"></div><div><label for="e-cost">금액(원)</label><input type="number" id="e-cost" min="0" max="100000000" value="${r.cost ?? ""}"></div></div>
         <label for="e-with">함께한 사람 <small>(쉼표로 구분)</small></label><input type="text" id="e-with" maxlength="120" value="${esc((r.companions || []).join(", "))}">
         <label>태그 <small>(쉼표로 구분)</small></label><input type="text" id="e-t" value="${esc((r.tags || []).join(", "))}">
         <div class="stack"><button class="btn" id="e-save">저장</button><button class="btn ghost" id="e-cancel">취소</button></div>`, (rt, c2) => {
         $("#e-cancel", rt).onclick = c2;
+        $("#e-cat", rt).onchange = () => { $("#e-sub", rt).outerHTML = subSelectHTML("e-sub", $("#e-cat", rt).value, "", "없음"); };
         $("#e-save", rt).onclick = async () => {
           const j = $("#e-j", rt).value.trim(); if (!j) return toast("일지를 입력해 주세요");
           const em = $("#e-min", rt).value.trim(), ec = $("#e-cost", rt).value.trim(), ew = parseWith($("#e-with", rt).value);
           if ((em !== "" && !(+em >= 0 && +em <= 1440)) || (ec !== "" && !(+ec >= 0 && +ec <= 100000000))) return toast("시간·금액 범위를 확인해 주세요");
           if (bannedHit(ew)) return toast(BAN_MSG);
-          await Store.upsert({ ...r, category: $("#e-cat", rt).value, subcategory: $("#e-sub", rt).value || null, minutes: em === "" ? null : Math.round(+em), cost: ec === "" ? null : Math.round(+ec), companions: ew, journal: j, tags: $("#e-t", rt).value.split(",").map(s => s.trim().replace(/^#/, "")).filter(Boolean) });
+          const esub = $("#e-sub", rt).value || null;
+          await Store.upsert({ ...r, category: $("#e-cat", rt).value, subcategory: esub, hobby: esub && Hobby.all().some(h => h.name === esub) ? esub : r.hobby, minutes: em === "" ? null : Math.round(+em), cost: ec === "" ? null : Math.round(+ec), companions: ew, journal: j, tags: $("#e-t", rt).value.split(",").map(s => s.trim().replace(/^#/, "")).filter(Boolean) });
           c2(); toast("수정했어요"); render();
         };
       });
@@ -728,7 +764,7 @@ const MonthApi = {
 };
 let monthState = { data: null, err: false };
 async function drawMonth() {
-  const body = $("#rec-body"), m = +today().split("-")[1];
+  const body = $("#rec-body"), m = +today().split("-")[1]; body.className = "grid2";
   const head = sample => `<div class="card"><b>${m}월의 취미는?</b><div class="muted">이번 달 낙낙 사용자들이 많이 즐기고 있는 취미예요${sample ? " (체험 모드 예시 데이터)" : ""}</div></div>`;
   if (!monthState.data) {
     body.innerHTML = head(false) + `<div class="skeleton"></div>`;
@@ -944,7 +980,7 @@ function recOutHTML() {
     <div class="row2" style="margin-top:10px"><button class="btn ghost small" data-rec-mate="${esc(r.name)}">이 취미를 즐기는 메이트 찾기</button></div>${recMatesHTML(r)}</div>`).join("") + `<div class="muted" style="font-size:15px;margin-top:6px">예산·시간은 분야별로 가늠한 예상값이에요.</div>`;
 }
 function drawRec() {
-  const body = $("#rec-body"), p = recState.p;
+  const body = $("#rec-body"), p = recState.p; body.className = "";
   const one = (key, opts) => `<div class="chips" data-one="${key}">${opts.map(([v, l]) => `<span class="chip ${p[key] === v ? "sel" : ""}" data-v="${v}" role="button" tabindex="0">${l}</span>`).join("")}</div>`;
   const multi = (key, opts) => `<div class="chips" data-multi="${key}">${opts.map(l => `<span class="chip ${p[key].includes(l) ? "sel" : ""}" data-v="${esc(l)}" role="button" tabindex="0">${esc(l)}</span>`).join("")}</div>`;
   const bar = (id, min, max, val, a, b2, txt) => `<div class="pbar"><input type="range" id="${id}" min="${min}" max="${max}" step="1" value="${val}" aria-valuetext="${esc(txt)}"><div class="pbar-l"><span>${a}</span><span>${b2}</span></div><div class="pbar-v" id="${id}-v">${esc(txt)}</div></div>`;
@@ -1116,7 +1152,11 @@ const MateApi = {                                      // Supabase 또는 로컬
   },
   async saveMe(p) {
     const row = { nickname: p.nickname, bio: p.bio, is_public: p.is_public, ...mySummary(), updated_at: new Date().toISOString() };
-    if (this.cloud()) { const { error } = await sb.from("profiles").upsert({ user_id: session.user.id, ...row }, { onConflict: "user_id" }); if (error) throw error; }
+    if (this.cloud()) {                                 // upsert는 user_id까지 UPDATE하려 해서 권한 오류가 나므로, 수정 → 없으면 추가 순서로 저장
+      const uid = session.user.id, { data, error } = await sb.from("profiles").update(row).eq("user_id", uid).select("user_id");
+      if (error) throw error;
+      if (!data || !data.length) { const { error: e2 } = await sb.from("profiles").insert({ user_id: uid, ...row }); if (e2) throw e2; }
+    }
     else jset("kk_mate_profile", { user_id: "me", ...row });
     return { user_id: this.myId(), ...row };
   },
@@ -1269,7 +1309,7 @@ function openProfileForm(done) {
       if (!me.user_id && !is_public) { msg.textContent = "프로필 공개에 동의해야 메이트 기능을 쓸 수 있어요."; return; }
       const btn = $("#m-save", r); btn.disabled = true;
       try { mateState.me = await MateApi.saveMe({ nickname, bio, is_public }); close(); toast("프로필을 저장했어요"); typeof done === "function" ? done() : renderMate(); }
-      catch (e) { btn.disabled = false; msg.textContent = modErr(e) || "저장하지 못했어요. 다시 시도해 주세요."; }
+      catch (e) { btn.disabled = false; msg.textContent = modErr(e) || ("저장하지 못했어요. 다시 시도해 주세요." + (e?.message ? ` (${[e.code, e.message].filter(Boolean).join(" · ").slice(0, 100)})` : "")); }
     };
   });
 }
@@ -2177,13 +2217,13 @@ function streakDays(recs) {                            // 오늘(없으면 어�
 const myState = { seg: "feed", range: "month", off: 0, shown: 30 };
 function renderMyPage() {
   const recs = Store.cache, hobbies = new Set(recs.map(r => r.category)).size, name = Profile.name() || "낙낙이", bio = Profile.bio();
-  view.innerHTML = `<div class="my-head">${avatarHTML("big")}
+  view.innerHTML = `<div class="two my2"><div class="col side"><div class="my-head">${avatarHTML("big")}
       <div class="my-stats"><div><b>${recs.length}</b><span>기록</span></div><div><b>${hobbies}</b><span>취미 분야</span></div><div><b>${streakDays(recs)}</b><span>연속 기록일</span></div></div></div>
     <div class="my-name"><b>${esc(name)}</b>${bio ? `<p>${esc(bio)}</p>` : `<p class="muted">소개를 적어 보세요</p>`}</div>
     <div class="row2"><button class="btn ghost small" id="my-edit">프로필 편집</button><button class="btn ghost small" id="my-new">+ 오늘의 기록</button></div>
     <button class="btn taste" id="my-taste">취향 결산 리포트 보기</button>
-    <div class="seg" role="tablist"><button class="${myState.seg === "feed" ? "on" : ""}" data-seg="feed" role="tab">내 기록</button><button class="${myState.seg === "set" ? "on" : ""}" data-seg="set" role="tab">설정</button></div>
-    <div id="my-body"></div>`;
+    </div><div class="col main2"><div class="seg" role="tablist"><button class="${myState.seg === "feed" ? "on" : ""}" data-seg="feed" role="tab">내 기록</button><button class="${myState.seg === "set" ? "on" : ""}" data-seg="set" role="tab">설정</button></div>
+    <div id="my-body"></div></div></div>`;
   $("#my-edit").onclick = openProfileEdit; $("#my-new").onclick = () => go("record"); $("#my-taste").onclick = openYearReport;
   view.querySelectorAll("[data-seg]").forEach(b => b.onclick = () => { myState.seg = b.dataset.seg; renderMyPage(); });
   myState.seg === "feed" ? drawMyFeed() : drawMySettings();
@@ -2312,7 +2352,7 @@ function drawMySettings() {
     <div class="card" id="st-int-card"></div>
     <div class="card" id="st-hb-card"></div>
     <div class="card"><b>일기 말투</b><div class="muted">AI·내장 분석이 일기를 쓸 때 기본으로 쓰는 말투예요</div>
-      <div class="chips" id="st-tone">${Object.entries(TONES).map(([k, v]) => `<span class="chip ${k === tone ? "sel" : ""}" data-tone="${k}">${v}</span>`).join("")}</div></div>
+      <div class="chips" id="st-tone">${Object.entries(TONES).map(([k, v]) => `<span class="chip ${k === tone ? "sel" : ""}" data-tone="${k}">${v}</span>`).join("")}</div><div id="st-tone-ex">${toneExHTML(tone)}</div></div>
     <div class="card"><b>취향 결산 리포트</b><div class="muted">한 해의 취미를 한눈에 돌아봐요</div>
       <div style="height:10px"></div><button class="btn ghost small" id="st-report">취향 결산 리포트 보기</button></div>
     <div class="card"><b>바로가기</b><div class="list">
@@ -2324,7 +2364,7 @@ function drawMySettings() {
     <p class="muted" style="text-align:center">KNOCKKNOCK · 온글잎 박다현체</p>`;
   $("#st-logout").onclick = () => signOut();
   drawMateSetting($("#st-mate-card")); drawInterestSetting($("#st-int-card")); drawHobbyDictSetting($("#st-hb-card"));
-  body.querySelectorAll("#st-tone [data-tone]").forEach(c => c.onclick = () => { localStorage.setItem("kk_tone", c.dataset.tone); body.querySelectorAll("#st-tone .chip").forEach(x => x.classList.toggle("sel", x === c)); toast("말투를 바꿨어요"); });
+  body.querySelectorAll("#st-tone [data-tone]").forEach(c => c.onclick = () => { localStorage.setItem("kk_tone", c.dataset.tone); $("#st-tone-ex").innerHTML = toneExHTML(c.dataset.tone); body.querySelectorAll("#st-tone .chip").forEach(x => x.classList.toggle("sel", x === c)); toast("말투를 바꿨어요"); });
   $("#st-report").onclick = openYearReport; $("#st-notif").onclick = openNotifCenter; $("#st-block").onclick = openBlockList;
   $("#st-admin").onclick = openAdminReports; Admin.check().then(ok => { const b = $("#st-admin"); if (b) b.hidden = !ok; });
   const dl = $("#st-del"); if (dl) dl.onclick = openDeleteAccount;
