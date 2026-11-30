@@ -1,0 +1,10 @@
+{
+  "name": "KNOCKKNOCK 낙낙",
+  "short_name": "낙낙",
+  "description": "취향의 문을 열다",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#faf6ee",
+  "theme_color": "#faf6ee",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}
