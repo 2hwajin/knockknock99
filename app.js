@@ -128,7 +128,7 @@ async function signOut() {
   if (!sb) { guestSet(false); Notif.stop(); tab = "home"; render(); return; }          // 체험 모드: 이 기기 데이터는 지우지 않고 로그인 화면으로만 복귀
   try { await sb.auth.signOut(); } catch {}
   session = null; Store.cache = [];
-  ["kk_records", "kk_favcats", "kk_interests", "kk_onboarded", "kk_avatar_orig", "kk_draft", "kk_draft_history", "kk_owner", "kk_name", "kk_mate_profile", "kk_mate_links", "kk_groups_db", "kk_blocks", "kk_reports", "kk_notifs", "kk_dm", "kk_admin_demo", "kk_hobbies", "kk_avatar", "kk_bio", "kk_tone"].forEach(k => localStorage.removeItem(k)); Hobby.custom = []; Profile.remote = "";
+  ["kk_records", "kk_favcats", "kk_interests", "kk_onboarded", "kk_avatar_orig", "kk_draft", "kk_draft_history", "kk_owner", "kk_name", "kk_mate_profile", "kk_mate_links", "kk_groups_db", "kk_blocks", "kk_reports", "kk_notifs", "kk_recprefs", "kk_dm", "kk_admin_demo", "kk_hobbies", "kk_avatar", "kk_bio", "kk_tone"].forEach(k => localStorage.removeItem(k)); Hobby.custom = []; Profile.remote = "";
   Mod.blocks = new Map(); Mod.reported = new Set(); Mod.loaded = false;
   Notif.stop(); draft = newDraft(); tab = "home"; render();
 }
@@ -188,6 +188,17 @@ const dbToApp = (db, sub = "") => {                    // 대분류(+소분류) 
   return hit ? hit.cat : "기타";
 };
 const SUBS = (() => { const m = {}; for (const h of HB_BASE) if (h.sub) (m[h.cat] = m[h.cat] || new Set()).add(h.sub); return Object.fromEntries(Object.entries(m).map(([k, v]) => [k, [...v]])); })();
+/* 소분류 = 그 분야의 구체적인 취미 이름(물레 도예, 핸드빌딩, 뜨개질 …). 사전의 세부 묶음이 2개 이상이면 묶음별로 나눠 보여 줍니다. */
+function subOptions(cat, extra) {
+  const groups = new Map();
+  for (const h of Hobby.all()) if (h.cat === cat) { const g = h.mine ? "내가 등록한 취미" : (h.sub || ""); (groups.get(g) || groups.set(g, []).get(g)).push(h.name); }
+  if (extra && ![...groups.values()].some(a => a.includes(extra))) { const g = groups.get("이전 기록") || groups.set("이전 기록", []).get("이전 기록"); g.push(extra); }
+  return [...groups.entries()].map(([g, names]) => ({ g, names: [...new Set(names)] }));
+}
+function subSelectHTML(id, cat, cur, firstLabel) {
+  const gs = subOptions(cat, cur), multi = gs.length > 1;
+  return `<select id="${id}" aria-label="소분류" ${cat && gs.length ? "" : "disabled"}><option value="">${firstLabel}</option>${gs.map(({ g, names }) => { const o = names.map(n => `<option ${n === cur ? "selected" : ""}>${esc(n)}</option>`).join(""); return multi && g ? `<optgroup label="${esc(g)}">${o}</optgroup>` : o; }).join("")}</select>`;
+}
 const FavCats = {                                       // 즐겨찾기 카테고리 (이 기기 + 로그인 시 계정 메타데이터)
   get() { return jget("kk_favcats", []).filter(c => c in CAT_ICON); },
   set(list) { jset("kk_favcats", list); if (sb && session) { try { sb.auth.updateUser({ data: { favcats: list } }); } catch {} } },
@@ -286,6 +297,12 @@ function openHobbyForm(prefill, done) {
 
 /* ---------- 일기 문장 (말투 3종) ---------- */
 const TONES = { emotional: "감성적", plain: "담백한", funny: "유머러스" };
+const TONE_EX = {
+  emotional: "물레 위에서 천천히 돌아가는 흙처럼, 오늘의 마음도 둥글게 빚어졌다.",
+  plain: "물레 도예를 했다. 손에 흙이 익어서 처음보다 한결 편했다.",
+  funny: "물레가 나를 돌리는 건지 내가 돌리는 건지 모르겠지만, 일단 컵은 완성했다.",
+};
+const toneExHTML = k => `<div class="tone-ex" id="tone-ex"><span class="muted">예시 · ${esc(TONES[k])} 말투</span><div>“${esc(TONE_EX[k])}”</div></div>`;
 const getTone = () => { const t = localStorage.getItem("kk_tone"); return TONES[t] ? t : "emotional"; };
 const hsh = s => { let h = 2166136261; for (const c of String(s)) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); } return h >>> 0; };
 const hasBatchim = w => { const c = String(w).charCodeAt(String(w).length - 1); return c >= 0xAC00 && c <= 0xD7A3 && (c - 0xAC00) % 28 !== 0; };
@@ -315,7 +332,13 @@ function composeJournal({ words, memo, category, tone, seedKey }) {
   const feel = { hard: "땀 맺힌", proud: "뿌듯한", sad: "아쉬움이 남은", joy: "설레는", calm: "차분한" }[mood];
   const word = { hard: "힘들었지만 해냈다", proud: "뿌듯했다", sad: "조금 아쉬웠다", joy: "즐거웠다", calm: "괜찮았다" }[mood];
   const h = hsh(seedKey + "|" + tone), pick = arr => arr[h % arr.length];
-  const clause = m.trim().split(/[.!?\n]/)[0].trim().slice(0, 16), memoTail = clause.length >= 4 && h % 3 === 0 ? ` ‘${clause}’` : "";
+  const clause = m.trim().split(/[.!?\n]/)[0].trim().replace(/[~…]+$/, "").slice(0, 30), memoTail = clause.length >= 4 && h % 3 === 0 ? ` ‘${clause}’` : "";
+  if (clause.length >= 2) {                           // 활동 메모가 있으면 항상 그 내용을 문장에 담는다
+    const mi = h % 2;
+    if (tone === "plain") return [`${clause}. ${jo(t, "을", "를")} 하며 ${word}.`, `${t}에 쓴 시간. ${clause}. ${word}.`][mi];
+    if (tone === "funny") return [`${clause}. ${jo(t, "이", "가")} 나를 키우는 중이다.`, `${t} 하다 보니 ${clause}. 이 맛에 취미한다.`][mi];
+    return [`${clause} — ${t}${wg(t)} 함께한 ${feel} 시간이 오래 남는다.`, `${t}${wg(t)} 보낸 ${feel} 하루, ${clause}.`][mi];
+  }
   let list;
   if (tone === "plain") list = [
     `오늘은 ${t}에 시간을 썼다. ${word}.`, `${t}, 오늘의 기록. ${word}.${memoTail}`, `${jo(t, "을", "를")} 했다. 생각보다 ${word}.`,
@@ -339,10 +362,13 @@ let aiRemaining = null;                                // 서버가 알려주는
 async function analyze({ keywords, memo, photo }) {
   if (!navigator.onLine) throw new Error("offline");
   if (sb && session && CFG.AI_FUNCTION) {              // Supabase Edge Function -> Claude
-    const { data, error } = await sb.functions.invoke(CFG.AI_FUNCTION, { body: { keywords, memo, photo, tone: getTone(), hints: matchHobbies(keywords + " " + memo, 5).map(h => h.name) } });
+    const { data, error } = await sb.functions.invoke(CFG.AI_FUNCTION, { body: { keywords, memo, photo, tone: getTone(), hints: matchHobbies(keywords + " " + memo, 5).map(h => ({ name: h.name, cat: h.cat })) } });
     if (error) {
       if (error.context?.status === 429) return { ...localAnalyze({ keywords, memo }), quota: await quotaKind(error) };   // 일일 한도 초과 -> 간이 분석으로 대체
-      throw error;
+      // 네트워크가 아닌 서버 오류(함수 미배포·API 키·모델 오류 등)는 기록을 막지 않고 간이 분석으로 대체하고 원인을 보여 줍니다
+      let why = ""; try { const j = await error.context.clone().json(); why = j?.error || j?.message || ""; } catch { try { why = await error.context.clone().text(); } catch {} }
+      const st = error.context?.status; console.warn("AI function error", st, why, error);
+      return { ...localAnalyze({ keywords, memo }), fallback: `${st ? "상태 " + st : error.name || "연결 실패"}${why ? " · " + String(why).slice(0, 80) : ""}` };
     }
     aiRemaining = typeof data?.remaining === "number" ? data.remaining : null;
     return normalizeAI(data);
@@ -459,6 +485,7 @@ function renderRecord() {
     <div style="display:flex;justify-content:space-between;align-items:center"><h2>오늘의 기록</h2><button class="icon-btn" id="close" aria-label="닫기">✕</button></div>
     ${showRestore ? `<div class="banner">이어서 쓸까요? 작성하던 기록이 있어요.<div class="row"><button class="btn small" id="restore">이어서 쓰기</button><button class="btn ghost small" id="discard">삭제</button></div></div>` : ""}
     <div id="net"></div>
+    <div class="two"><div class="col">
     <label for="f-date">활동 날짜</label><input type="date" id="f-date" value="${esc(draft.date)}">
     <label for="f-kw">핵심 키워드 <small>(필수 · 공백으로 구분)</small></label>
     <input type="text" id="f-kw" placeholder="예: 도자기 물레 첫작품" value="${esc(draft.keywords)}" autocomplete="off">
@@ -466,12 +493,13 @@ function renderRecord() {
     <label>분류 <small>(선택 · 비워 두면 AI가 골라요)</small></label>
     <div class="chips" id="fav-chips">${FavCats.get().map(c => `<span class="chip ${draft.cat === c ? "sel" : ""}" data-fav="${esc(c)}">★ ${esc(c)}</span>`).join("") || `<span class="muted">대분류 옆 ★ 버튼으로 즐겨찾기를 만들 수 있어요</span>`}</div>
     <div class="row2 catrow"><select id="f-cat" aria-label="대분류"><option value="">대분류</option>${Object.keys(CAT_ICON).map(c => `<option ${c === draft.cat ? "selected" : ""}>${c}</option>`).join("")}</select>
-      <select id="f-sub" aria-label="소분류" ${draft.cat && (SUBS[draft.cat] || []).length ? "" : "disabled"}><option value="">소분류</option>${(SUBS[draft.cat] || []).map(s => `<option ${s === draft.sub ? "selected" : ""}>${esc(s)}</option>`).join("")}</select>
+      ${subSelectHTML("f-sub", draft.cat, draft.sub, "소분류 (구체적인 취미)")}
       <button class="icon-btn sm" id="fav-toggle" type="button" aria-label="즐겨찾기 카테고리 추가/해제" ${draft.cat ? "" : "disabled"}>${FavCats.get().includes(draft.cat) ? "★" : "☆"}</button></div>
     <details class="more" ${draft.minutes || draft.cost || draft.with ? "open" : ""}><summary>시간 · 금액 · 함께한 사람 <small>(선택)</small></summary>
       <div class="row2"><div><label for="f-min">시간(분)</label><input type="number" id="f-min" inputmode="numeric" min="0" max="1440" placeholder="예: 90" value="${esc(draft.minutes)}"></div>
         <div><label for="f-cost">금액(원)</label><input type="number" id="f-cost" inputmode="numeric" min="0" max="100000000" placeholder="예: 25000" value="${esc(draft.cost)}"></div></div>
       <label for="f-with">함께한 사람 <small>(쉼표로 구분, 5명까지)</small></label><input type="text" id="f-with" maxlength="120" placeholder="예: 민지, 준호" value="${esc(draft.with)}" autocomplete="off"></details>
+    </div><div class="col">
     <label>활동 사진 <small>(선택)</small></label>
     <div class="photo-box ${draft.photo ? "" : "empty"}" id="photo-box">${draft.photo ? `<img src="${draft.photo}" alt="">` : "탭해서 사진 추가<br><small>사진 없이 글로만 남겨도 괜찮아요</small>"}</div>
     <input type="file" id="f-photo" accept="image/*" hidden>
@@ -479,7 +507,9 @@ function renderRecord() {
     <label for="f-memo">활동 메모 <small>(선택)</small></label>
     <textarea id="f-memo" placeholder="그날의 분위기나 감정을 적어보세요">${esc(draft.memo)}</textarea>
     <label>일지 말투</label>
-    <div class="chips" id="tone-chips">${Object.entries(TONES).map(([k, l]) => `<span class="chip ${getTone() === k ? "sel" : ""}" data-tone="${k}">${l}</span>`).join("")}</div>
+    <div class="chips" id="tone-chips">${Object.entries(TONES).map(([k, l]) => `<span class="chip ${getTone() === k ? "sel" : ""}" data-tone="${k}">${l}</span>`).join("")}</div>${toneExHTML(getTone())}
+    <details class="more"><summary>말투별 예시 모두 보기</summary>${Object.keys(TONES).map(k => `<div class="tone-ex"><span class="muted">${esc(TONES[k])}</span><div>“${esc(TONE_EX[k])}”</div></div>`).join("")}</details>
+    </div></div>
     <div style="height:14px"></div>
     <button class="btn" id="analyze" ${draft.status === "loading" ? "disabled" : ""}>${draft.status === "loading" ? "분석 중…" : draft.preview ? "다시 분석하기" : "AI로 일지 만들기"}</button>
     <div id="preview-area"></div>`;
@@ -492,7 +522,7 @@ function renderRecord() {
   $("#f-kw").oninput = e => { draft.keywords = e.target.value; e.target.classList.remove("invalid"); backup(); updateKwHint(); };
   $("#f-memo").oninput = e => { draft.memo = e.target.value; backup(); };
   $("#f-cat").onchange = e => { draft.cat = e.target.value; draft.sub = ""; if (draft.preview) { draft.preview.category = draft.cat || draft.preview.category; draft.dirty.category = !!draft.cat; } backup(); renderRecord(); };
-  $("#f-sub").onchange = e => { draft.sub = e.target.value; backup(); };
+  $("#f-sub").onchange = e => { draft.sub = e.target.value; if (draft.sub && !draft.keywords.trim()) { draft.keywords = draft.sub; $("#f-kw").value = draft.sub; updateKwHint(); } backup(); };
   $("#fav-toggle").onclick = () => { if (!draft.cat) return; const on = FavCats.toggle(draft.cat); toast(on ? `${draft.cat} 즐겨찾기에 추가했어요` : `${draft.cat} 즐겨찾기에서 뺐어요`); renderRecord(); };
   document.querySelectorAll("#fav-chips [data-fav]").forEach(c => c.onclick = () => { draft.cat = draft.cat === c.dataset.fav ? "" : c.dataset.fav; draft.sub = ""; if (draft.preview && draft.cat) { draft.preview.category = draft.cat; draft.dirty.category = true; } backup(); renderRecord(); });
   $("#f-min").oninput = e => { draft.minutes = e.target.value; backup(); };
@@ -503,15 +533,15 @@ function renderRecord() {
   const pd = $("#photo-del"); if (pd) pd.onclick = () => { draft.photo = null; backup(); renderRecord(); };
   $("#analyze").onclick = runAnalyze;
   document.querySelectorAll("#tone-chips [data-tone]").forEach(c => c.onclick = () => {
-    localStorage.setItem("kk_tone", c.dataset.tone); document.querySelectorAll("#tone-chips .chip").forEach(x => x.classList.toggle("sel", x === c));
+    localStorage.setItem("kk_tone", c.dataset.tone); document.querySelectorAll("#tone-chips .chip").forEach(x => x.classList.toggle("sel", x === c)); $("#tone-ex").outerHTML = toneExHTML(c.dataset.tone);
     if (draft.preview && !draft.dirty.journal) toast("말투를 바꿨어요. ‘다시 분석하기’를 누르면 반영돼요", 2800);
   });
   updateKwHint(); renderPreview(); renderNet();
 }
-function downscale(file) {
+function downscale(file, m = 720, q = 0.7) {
   return new Promise(res => {
     const img = new Image(), fr = new FileReader();
-    fr.onload = () => { img.onload = () => { const m = 720, s = Math.min(1, m / Math.max(img.width, img.height)); const c = document.createElement("canvas"); c.width = img.width * s; c.height = img.height * s; c.getContext("2d").drawImage(img, 0, 0, c.width, c.height); res(c.toDataURL("image/jpeg", 0.7)); }; img.src = fr.result; };
+    fr.onload = () => { img.onload = () => { const s = Math.min(1, m / Math.max(img.width, img.height)); const c = document.createElement("canvas"); c.width = Math.round(img.width * s); c.height = Math.round(img.height * s); const x = c.getContext("2d"); x.imageSmoothingQuality = "high"; x.drawImage(img, 0, 0, c.width, c.height); res(c.toDataURL("image/jpeg", q)); }; img.src = fr.result; };
     fr.readAsDataURL(file);
   });
 }
@@ -527,7 +557,7 @@ function updateKwHint() {
 function renderNet() {
   const n = $("#net"); if (!n) return;
   if (draft.status === "error") {
-    n.innerHTML = `<div class="err"><b>네트워크 연결이 불안정해요</b><div class="muted">잠시 후 다시 시도하거나, 직접 작성할 수 있어요.</div>
+    n.innerHTML = `<div class="err"><b>인터넷에 연결되어 있지 않아요</b><div class="muted">연결을 확인한 뒤 다시 시도하거나, 직접 작성할 수 있어요.</div>
       <div class="row"><button class="btn small" id="retry">다시 시도</button><button class="btn ghost small" id="manual">직접 작성으로 전환</button></div></div>`;
     $("#retry").onclick = runAnalyze;
     $("#manual").onclick = () => { draft.manual = true; draft.status = "idle"; draft.preview = draft.preview || { category: "기타", tags: parseKeywords(draft.keywords).slice(0, 5), journal: "" }; draft.analyzedKeywords = draft.keywords; backup(); renderRecord(); };
@@ -543,7 +573,9 @@ async function runAnalyze() {
   try {
     const ai = await analyze({ keywords: draft.keywords, memo: draft.memo, photo: draft.photo });
     mergeAI(ai); draft.status = "ready"; draft.partial = ai.partial;
-    if (ai.quota) toast(ai.quota === "service" ? "지금 AI 이용자가 많아 잠시 쉬고 있어요. 간이 분석으로 만들었어요(내 한도는 그대로예요)" : "오늘의 AI 분석 한도를 모두 써서 간이 분석으로 만들었어요", 4500);
+    draft.aiNote = ai.fallback || "";
+    if (ai.fallback) toast("AI 서버에서 답을 받지 못해 간이 분석으로 만들었어요. 직접 고쳐 쓸 수 있어요.", 4500);
+    else if (ai.quota) toast(ai.quota === "service" ? "지금 AI 이용자가 많아 잠시 쉬고 있어요. 간이 분석으로 만들었어요(내 한도는 그대로예요)" : "오늘의 AI 분석 한도를 모두 써서 간이 분석으로 만들었어요", 4500);
     else if (aiRemaining != null && aiRemaining <= 3) toast(`오늘 AI 분석이 ${aiRemaining}번 남았어요`, 3000);
   } catch { draft.status = "error"; }
   backup(); renderRecord();
@@ -566,6 +598,7 @@ function renderPreview() {
   const p = draft.preview;
   const preview = { ...p, date: draft.date, photo: draft.photo };
   a.innerHTML = `<h3>다이어리 미리보기</h3>
+    ${draft.aiNote ? `<div class="tip">AI 연결 문제: ${esc(draft.aiNote)} — 간이 분석 결과예요.</div>` : ""}
     ${draft.partial ? `<div class="tip">일부만 인식했어요. 키워드를 조금 더 구체적으로 추가하면 더 정확해져요.</div>` : ""}
     <div class="diary ${draft.photo ? "" : "nopic"}">${draft.photo ? `<div class="pic"><img src="${draft.photo}" alt=""></div>` : ""}
       <div class="body"><div class="meta"><span>${esc(draft.date)}</span>
@@ -596,9 +629,10 @@ async function saveRecord() {
   if (mins !== "" && !(+mins >= 0 && +mins <= 1440)) { draft.saving = false; toast("시간은 0~1440분 사이로 입력해 주세요"); return renderPreview(); }
   if (cost !== "" && !(+cost >= 0 && +cost <= 100000000)) { draft.saving = false; toast("금액은 0~1억 원 사이로 입력해 주세요"); return renderPreview(); }
   if (bannedHit(comp)) { draft.saving = false; toast(BAN_MSG); return renderPreview(); }
-  const autoSub = draft.sub || (() => { const h = matchHobbies(draft.keywords + " " + draft.memo, 1)[0]; return h && h.cat === draft.preview.category ? h.sub || "" : ""; })();
+  const picked = draft.sub && Hobby.all().some(h => h.name === draft.sub) ? draft.sub : "";          // 고른 소분류(구체적인 취미)가 곧 취미 이름
+  const autoSub = draft.sub || (() => { const h = matchHobbies(draft.keywords + " " + draft.memo, 1)[0]; return h && h.cat === draft.preview.category ? h.name : ""; })();
   const rec = { client_record_id: draft.client_record_id, date: draft.date, keywords: draft.keywords, memo: draft.memo, photo: draft.photo, category: draft.preview.category, tags: draft.preview.tags, journal: draft.preview.journal,
-    hobby: (matchHobbies(draft.keywords || "", 1)[0] || {}).name || null, subcategory: autoSub || null, minutes: mins === "" ? null : Math.round(+mins), cost: cost === "" ? null : Math.round(+cost), companions: comp };
+    hobby: picked || (matchHobbies(draft.keywords || "", 1)[0] || {}).name || null, subcategory: autoSub || null, minutes: mins === "" ? null : Math.round(+mins), cost: cost === "" ? null : Math.round(+cost), companions: comp };
   try {
     await Store.upsert(rec);                          // 응답 유실 후 재시도해도 같은 id -> 중복 없음
     draft.status = "saved"; localStorage.removeItem(K.DRAFT);
@@ -618,19 +652,21 @@ function openDetail(id) {
     $("#d-edit", root).onclick = () => {
       close();
       modal(`<h2>기록 수정</h2><label>카테고리</label><select id="e-cat">${Object.keys(CAT_ICON).map(c => `<option ${c === r.category ? "selected" : ""}>${c}</option>`).join("")}</select>
-        <label>소분류</label><select id="e-sub"><option value="">없음</option>${[...new Set([...(SUBS[r.category] || []), r.subcategory].filter(Boolean))].map(s => `<option ${s === r.subcategory ? "selected" : ""}>${esc(s)}</option>`).join("")}</select>
+        <label>소분류</label>${subSelectHTML("e-sub", r.category, r.subcategory, "없음")}
         <label>일지</label><textarea id="e-j">${esc(r.journal)}</textarea>
         <div class="row2"><div><label for="e-min">시간(분)</label><input type="number" id="e-min" min="0" max="1440" value="${r.minutes ?? ""}"></div><div><label for="e-cost">금액(원)</label><input type="number" id="e-cost" min="0" max="100000000" value="${r.cost ?? ""}"></div></div>
         <label for="e-with">함께한 사람 <small>(쉼표로 구분)</small></label><input type="text" id="e-with" maxlength="120" value="${esc((r.companions || []).join(", "))}">
         <label>태그 <small>(쉼표로 구분)</small></label><input type="text" id="e-t" value="${esc((r.tags || []).join(", "))}">
         <div class="stack"><button class="btn" id="e-save">저장</button><button class="btn ghost" id="e-cancel">취소</button></div>`, (rt, c2) => {
         $("#e-cancel", rt).onclick = c2;
+        $("#e-cat", rt).onchange = () => { $("#e-sub", rt).outerHTML = subSelectHTML("e-sub", $("#e-cat", rt).value, "", "없음"); };
         $("#e-save", rt).onclick = async () => {
           const j = $("#e-j", rt).value.trim(); if (!j) return toast("일지를 입력해 주세요");
           const em = $("#e-min", rt).value.trim(), ec = $("#e-cost", rt).value.trim(), ew = parseWith($("#e-with", rt).value);
           if ((em !== "" && !(+em >= 0 && +em <= 1440)) || (ec !== "" && !(+ec >= 0 && +ec <= 100000000))) return toast("시간·금액 범위를 확인해 주세요");
           if (bannedHit(ew)) return toast(BAN_MSG);
-          await Store.upsert({ ...r, category: $("#e-cat", rt).value, subcategory: $("#e-sub", rt).value || null, minutes: em === "" ? null : Math.round(+em), cost: ec === "" ? null : Math.round(+ec), companions: ew, journal: j, tags: $("#e-t", rt).value.split(",").map(s => s.trim().replace(/^#/, "")).filter(Boolean) });
+          const esub = $("#e-sub", rt).value || null;
+          await Store.upsert({ ...r, category: $("#e-cat", rt).value, subcategory: esub, hobby: esub && Hobby.all().some(h => h.name === esub) ? esub : r.hobby, minutes: em === "" ? null : Math.round(+em), cost: ec === "" ? null : Math.round(+ec), companions: ew, journal: j, tags: $("#e-t", rt).value.split(",").map(s => s.trim().replace(/^#/, "")).filter(Boolean) });
           c2(); toast("수정했어요"); render();
         };
       });
@@ -640,7 +676,64 @@ function openDetail(id) {
 
 /* ---------- P1: GROWTH REPORT & RECOMMEND ---------- */
 const PALETTE = ["#6F4E37", "#D47E30", "#6D3B07", "#E8B77A", "#A8805F", "#F5F5DC"];      // 스파이스 모카 (#6F4E37 #D47E30 #F5F5DC #6D3B07) + 중간 톤
-const recState = { sub: "month", budget: "any", time: "any", results: null, loading: false, note: "" };
+/* 추천 조건(취향 설문): 이 기기에 저장돼서 다음에 다시 열어도 유지됩니다 */
+const BUDGET_STEPS = [0, 10000, 20000, 30000, 50000, 70000, 100000, 150000, 200000, 300000, null];         // null = 상관없음
+const HOURS_STEPS = [1, 2, 3, 5, 7, 10, null];
+const ENERGY_LABEL = ["아주 정적인 편", "조금 정적인 편", "상관없어요 (중간)", "조금 활동적인 편", "아주 활동적인 편"];
+const PEOPLE_OPTS = [["any", "상관없어요"], ["solo", "혼자"], ["duo", "둘이서"], ["small", "3~5명"], ["group", "6명 이상"]];
+const SESS_OPTS = [["any", "상관없어요"], ["short", "30분 이내"], ["mid", "1~2시간"], ["long", "반나절 이상"]];
+const TIME_OPTS = ["아침", "낮", "저녁", "밤", "주말"];
+const PLACE_OPTS = [["any", "상관없어요"], ["in", "실내"], ["out", "실외"]];
+const GOAL_OPTS = ["스트레스 해소", "새로운 사람 만나기", "실력 키우기", "작품 만들기", "건강·체력", "혼자만의 시간"];
+const PREF_DEFAULT = { people: "any", budget: 10, hours: 6, sess: "any", times: [], energy: 2, place: "any", goals: [] };
+const Prefs = {
+  get() { const p = jget("kk_recprefs", {}); return { ...PREF_DEFAULT, ...p, times: Array.isArray(p.times) ? p.times : [], goals: Array.isArray(p.goals) ? p.goals : [] }; },
+  set(p) { jset("kk_recprefs", p); },
+};
+const recState = { sub: "month", p: Prefs.get(), results: null, loading: false, note: "", mateRes: {} };
+const budgetText = i => BUDGET_STEPS[i] == null ? "상관없어요" : BUDGET_STEPS[i] === 0 ? "거의 무료" : `${fmtBudget(BUDGET_STEPS[i]).replace(" 내외", "")} 이하`;
+const hoursText = i => HOURS_STEPS[i] == null ? "상관없어요" : `주 ${HOURS_STEPS[i]}시간 이하`;
+const prefsActive = p => p.people !== "any" || p.budget !== 10 || p.hours !== 6 || p.sess !== "any" || p.times.length || p.energy !== 2 || p.place !== "any" || p.goals.length;
+/* 취미별 성향(활동성·인원·장소)은 사전에 없어서 분야 기본값 + 이름 키워드로 가늠한 값이에요 */
+const CAT_ATTR = { 공예: [1, "s", "in"], 미술: [1, "s", "in"], 사진: [2, "sd", "out"], 음악: [1, "sg", "in"], 공연: [3, "g", "in"], 운동: [4, "sdg", "out"], 아웃도어: [4, "dg", "out"], 요리: [1, "sdg", "in"], 식물: [1, "s", "in"], 독서: [0, "sg", "in"], 학습: [0, "sg", "in"], 게임: [1, "dg", "in"], 라이프: [1, "sd", "in"], 여행: [3, "dg", "out"], 마음: [0, "s", "in"], 기타: [1, "sd", "in"] };
+function attrOf(name, cat, sub) {
+  let [act, ppl, place] = CAT_ATTR[cat] || CAT_ATTR.기타; const n = name + " " + (sub || "");
+  if (/축구|풋살|농구|야구|배구|럭비|하키|핸드볼|족구|피구|줄다리기/.test(n)) { act = 4; ppl = "g"; place = "out"; }
+  else if (/테니스|배드민턴|탁구|스쿼시|볼링|당구|펜싱|복싱|킥복싱|태권|유도|주짓수/.test(n)) { act = 3; ppl = "dg"; place = "in"; }
+  else if (/러닝|달리기|마라톤|자전거|사이클|등산|트레킹|하이킹|클라이밍|서핑|스키|스노보드|수영|카약|패들/.test(n)) { act = 4; ppl = "sdg"; place = "out"; }
+  else if (/요가|필라테스|스트레칭|명상|태극|기공/.test(n)) { act = Math.min(act, 2); ppl = "sg"; place = "in"; }
+  else if (/합주|밴드|합창|오케스트라|연극|뮤지컬|댄스|춤|방탈출|보드게임|동호회|모임|스터디|독서 ?모임/.test(n)) { ppl = "g"; if (/방탈출|보드게임/.test(n)) ppl = "dg"; }
+  else if (/뜨개|자수|십자수|캘리|필사|일기|드로잉|수채|유화|일러스트|감상|퍼즐|조립|프라모델|수집|바둑|체스/.test(n)) { act = Math.min(act, 1); ppl = /바둑|체스/.test(n) ? "sd" : "s"; place = "in"; }
+  else if (/낚시|캠핑|산책|탐조|별|천체|출사|텃밭|가드닝/.test(n)) { place = "out"; if (act < 2) act = 2; }
+  return { act, ppl: new Set(ppl.split("")), place };
+}
+const PEOPLE_KEY = { solo: "s", duo: "d", small: "g", group: "g" };
+const GOAL_CATS = { "스트레스 해소": ["마음", "운동", "음악", "미술", "식물"], "실력 키우기": ["학습", "음악", "운동", "미술"], "작품 만들기": ["공예", "미술", "사진", "요리", "라이프"], "건강·체력": ["운동", "아웃도어", "마음", "요리"] };
+/* 조건과 맞지 않는 취미는 제외(인원·활동성 차이가 큰 경우), 나머지는 점수로 반영. d = 점수 가감, fit = 카드에 보여 줄 맞는 이유 */
+function prefFit(h, p) {
+  if (!p) return { ok: true, d: 0, fit: [] };
+  const a = attrOf(h.name, h.cat, h.sub), fit = []; let d = 0;
+  if (p.people !== "any") {
+    if (!a.ppl.has(PEOPLE_KEY[p.people])) return { ok: false };
+    d += 1.2; fit.push({ solo: "혼자 하기 좋아요", duo: "둘이서 하기 좋아요", small: "소규모로 즐겨요", group: "여럿이 함께해요" }[p.people]);
+  }
+  if (p.energy !== 2) {
+    const diff = Math.abs(a.act - p.energy); if (diff >= 3) return { ok: false };
+    d += diff === 0 ? 1.2 : diff === 1 ? 0.3 : -1.5; if (diff <= 1) fit.push(p.energy > 2 ? "활동적인 취미" : "차분한 취미");
+  }
+  if (p.place !== "any") { if (a.place === p.place) { d += 0.8; fit.push(p.place === "in" ? "실내 활동" : "야외 활동"); } else d -= 2; }
+  if (p.sess === "short" && h.hours > 3) d -= 1.5; else if (p.sess === "short" && h.hours <= 2) { d += 0.5; fit.push("짧게 즐겨요"); }
+  if (p.sess === "long" && h.hours >= 4) { d += 0.8; fit.push("시간을 넉넉히 써요"); } else if (p.sess === "long" && h.hours <= 1) d -= 0.8;
+  if (p.times.includes("밤") && a.act >= 3 && a.place === "out") d -= 1;
+  if (p.times.includes("아침") && ["운동", "아웃도어", "마음", "식물"].includes(h.cat)) d += 0.5;
+  if (p.times.includes("주말") && (["아웃도어", "여행"].includes(h.cat) || h.hours >= 4)) d += 0.6;
+  p.goals.forEach(g => {
+    if ((GOAL_CATS[g] || []).includes(h.cat)) { d += 0.8; fit.push(g); }
+    else if (g === "새로운 사람 만나기" && a.ppl.has("g")) { d += 1; fit.push(g); }
+    else if (g === "혼자만의 시간" && a.ppl.has("s")) { d += 0.8; fit.push(g); }
+  });
+  return { ok: true, d, fit: [...new Set(fit)].slice(0, 3) };
+}
 function renderRecommend() {
   view.innerHTML = `<h2>추천</h2><div class="chips">
     <span class="chip ${recState.sub === "month" ? "sel" : ""}" data-s="month">이달의 취미</span>
@@ -671,7 +764,7 @@ const MonthApi = {
 };
 let monthState = { data: null, err: false };
 async function drawMonth() {
-  const body = $("#rec-body"), m = +today().split("-")[1];
+  const body = $("#rec-body"), m = +today().split("-")[1]; body.className = "grid2";
   const head = sample => `<div class="card"><b>${m}월의 취미는?</b><div class="muted">이번 달 낙낙 사용자들이 많이 즐기고 있는 취미예요${sample ? " (체험 모드 예시 데이터)" : ""}</div></div>`;
   if (!monthState.data) {
     body.innerHTML = head(false) + `<div class="skeleton"></div>`;
@@ -751,7 +844,7 @@ function recPool() {
   return pool;
 }
 const rnd = (seed, key) => (hsh(seed + "#" + key) % 1000) / 1000;
-function rankHobbies(profile, budget, hours, seed) {
+function rankHobbies(profile, budget, hours, seed, pf) {
   const total = profile.total, share = Object.fromEntries(profile.cats.map(([c, n]) => [c, n / Math.max(total, 1)]));
   const tagKeys = profile.tags.map(hnorm).filter(k => k.length >= 2), textKey = hnorm(profile.tags.join(" ") + " " + (profile.keywords || ""));
   const subShare = profile.subs || {};
@@ -763,11 +856,12 @@ function rankHobbies(profile, budget, hours, seed) {
     if (h.key.length >= 2 && textKey.includes(h.key)) continue;                           // 이미 기록에 적은 취미는 제외
     if (done.some(k => h.key.includes(k))) continue;                                      // 같은 계열(도자기 → 도자기 제작·물레 도예)도 제외
     if (h.curated && h.rel && h.rel.filter(w => profile.tags.some(t => t.includes(w) || w.includes(t))).length >= 2) continue;
+    const pfit = prefFit(h, pf); if (!pfit.ok) continue;
     const tagHit = profile.tags.find((t, i) => tagKeys[i] && tagKeys[i].length >= 2 && (h.key.includes(tagKeys[i]) || (h.rel || []).some(w => w.includes(t) || t.includes(w))));
     const sAff = h.sub ? (subShare[h.sub] || 0) : 0, cAff = share[h.cat] || 0;
     const cont = !!tagHit || sAff > 0 || cAff > 0;
-    const s = cAff * 2 + sAff * 2.5 + (tagHit ? 1.8 : 0) + (cont ? 0 : 0.8) + (h.curated ? 0.5 : 0) + (h.mine ? 0.6 : 0) + rnd(seed, h.key) * 1.4;
-    out.push({ ...h, s, cont, tagHit });
+    const s = cAff * 2 + sAff * 2.5 + (tagHit ? 1.8 : 0) + (cont ? 0 : 0.8) + (h.curated ? 0.5 : 0) + (h.mine ? 0.6 : 0) + rnd(seed, h.key) * 1.4 + pfit.d;
+    out.push({ ...h, s, cont, tagHit, fit: pfit.fit });
   }
   return out.sort((a, b) => b.s - a.s);
 }
@@ -783,15 +877,15 @@ function pickDiverse(list, n, perCat = 2, used = new Set()) {
   for (const h of list) { if (out.length >= n) break; if (used.has(h.key) || (cnt[h.cat] || 0) >= perCat) continue; cnt[h.cat] = (cnt[h.cat] || 0) + 1; out.push(h); used.add(h.key); }
   return out;
 }
-function localRecommend(profile, budget, hours, seed = 0, n = 6) {
-  const ranked = rankHobbies(profile, budget, hours, seed), used = new Set();
+function localRecommend(profile, budget, hours, seed = 0, n = 6, pf = null) {
+  const ranked = rankHobbies(profile, budget, hours, seed, pf), used = new Set();
   const cont = pickDiverse(ranked.filter(h => h.cont), Math.ceil(n / 2), 2, used);
   const fresh = pickDiverse(ranked.filter(h => !h.cont), n - cont.length, 1, used);                  // 새 분야는 분야마다 1개씩
   let res = cont.concat(fresh); if (res.length < n) res = res.concat(pickDiverse(ranked, n - res.length, 3, used));
-  return res.map(h => ({ name: h.name, category: h.cat, sub: h.sub, level: h.level, budget: h.budget, hours: h.hours, items: h.items, est: h.est, mine: h.mine, reason: reasonFor(h, profile, seed) }));
+  return res.map(h => ({ name: h.name, category: h.cat, sub: h.sub, level: h.level, budget: h.budget, hours: h.hours, items: h.items, est: h.est, mine: h.mine, fit: h.fit || [], reason: reasonFor(h, profile, seed) }));
 }
-function aiCandidates(profile, budget, hours, seed) {   // 실제 AI에게 줄 후보(사전에서 추린 36개)
-  const ranked = rankHobbies(profile, budget, hours, seed), used = new Set();
+function aiCandidates(profile, budget, hours, seed, pf = null) {   // 실제 AI에게 줄 후보(사전에서 추린 36개)
+  const ranked = rankHobbies(profile, budget, hours, seed, pf), used = new Set();
   return pickDiverse(ranked.filter(h => h.cont), 18, 3, used).concat(pickDiverse(ranked.filter(h => !h.cont), 18, 2, used))
     .map(h => ({ name: h.name, category: h.cat, sub: h.sub, budget: h.budget, hours: h.hours }));
 }
@@ -807,43 +901,123 @@ function normalizeRec(items) {
     items: Array.isArray(i.items) ? i.items.map(String) : [], reason: String(i.reason || ""),
   }));
 }
+/* 추천 결과 → 이 취미를 즐기는 메이트 찾기 (최대 3명) / 없으면 시작 가이드 */
+const HOWTO = {
+  공예: { where: "공방 원데이 클래스, 입문 키트, 유튜브 기초 영상", steps: ["1주차: 키트나 원데이 클래스로 기본 도구와 재료의 느낌을 익혀요", "2주차: 가장 작은 소품 하나를 끝까지 완성해 봐요", "3주차: 완성작을 사진으로 남기고 색·모양을 바꿔 다시 만들어 봐요"] },
+  미술: { where: "유튜브 드로잉 강의, 원데이 클래스, 미술 앱", steps: ["1주차: 선 긋기·색 칠하기 같은 기본 연습을 하루 15분씩 해요", "2주차: 좋아하는 사진이나 물건을 따라 그려 봐요", "3주차: 한 장을 완성해서 기록으로 남기고 변화를 비교해 봐요"] },
+  사진: { where: "스마트폰 카메라, 사진 산책 모임, 보정 앱 튜토리얼", steps: ["1주차: 같은 장소를 구도만 바꿔서 10장 찍어 봐요", "2주차: 빛이 좋은 시간(아침·해 질 녘)에 산책하며 찍어 봐요", "3주차: 마음에 드는 3장을 골라 간단히 보정하고 기록해 봐요"] },
+  음악: { where: "악기 입문 앱, 유튜브 기초 강습, 동네 음악 교습소", steps: ["1주차: 악기의 이름·자세·기본 소리 내기를 익혀요", "2주차: 쉬운 곡의 한 소절을 천천히 반복해요", "3주차: 한 곡을 끝까지 쳐 보고 녹음해 기록으로 남겨요"] },
+  공연: { where: "동네 문화센터, 원데이 클래스, 소규모 동호회", steps: ["1주차: 관람이나 체험 수업 한 번으로 분위기를 느껴 봐요", "2주차: 기초 동작·발성을 영상으로 따라 해 봐요", "3주차: 짧은 구간을 완성해 보고 영상으로 남겨 봐요"] },
+  운동: { where: "공원·동네 체육시설, 운동 앱, 입문 클래스", steps: ["1주차: 10~20분 가볍게 시작하고 주 2회만 해요", "2주차: 시간이나 횟수를 조금 늘리고 몸 상태를 기록해요", "3주차: 목표를 하나 정해 도전해 보고 변화를 비교해요"] },
+  아웃도어: { where: "가까운 둘레길·공원, 초보 코스 안내, 지역 동호회", steps: ["1주차: 가까운 초보 코스를 짧게 다녀와요(날씨·안전 먼저)", "2주차: 시간을 늘리거나 새로운 장소를 골라 봐요", "3주차: 풍경과 느낀 점을 기록하고 다음 코스를 정해요"] },
+  요리: { where: "쉬운 레시피 영상, 원데이 쿠킹 클래스, 키트", steps: ["1주차: 재료가 적은 쉬운 레시피 하나를 따라 해요", "2주차: 같은 요리를 양념·재료를 바꿔 다시 만들어 봐요", "3주차: 완성 사진과 맛 평가를 기록해 나만의 레시피로 만들어요"] },
+  식물: { where: "동네 꽃집·화원, 식물 키우기 앱, 입문 가이드", steps: ["1주차: 키우기 쉬운 식물 하나를 골라 두고 물 주기 규칙을 정해요", "2주차: 햇빛·통풍 위치를 바꿔 보며 반응을 관찰해요", "3주차: 성장 사진을 남기고 분갈이·번식에 도전해 봐요"] },
+  독서: { where: "도서관, 전자책, 독서 모임", steps: ["1주차: 얇고 가벼운 책 한 권을 골라 하루 20분씩 읽어요", "2주차: 마음에 든 문장을 3개 옮겨 적어 봐요", "3주차: 짧은 감상을 남기고 다음 책을 정해요"] },
+  학습: { where: "무료 온라인 강의, 앱, 스터디 모임", steps: ["1주차: 입문 강의 1개를 골라 목차만 훑어봐요", "2주차: 하루 20분씩 따라 하며 작은 과제를 만들어요", "3주차: 배운 내용을 짧게 정리해 기록으로 남겨요"] },
+  게임: { where: "보드게임 카페, 온라인 커뮤니티, 규칙 요약 영상", steps: ["1주차: 규칙이 쉬운 게임 하나를 골라 규칙을 익혀요", "2주차: 한두 명과 가볍게 한 판 해 봐요", "3주차: 전략을 바꿔 다시 해 보고 결과를 기록해요"] },
+  라이프: { where: "생활용품점·문구점, 유튜브 입문 영상, 클래스", steps: ["1주차: 필요한 기본 도구만 최소로 준비해요", "2주차: 가장 쉬운 작업 하나를 끝까지 해 봐요", "3주차: 결과를 기록하고 다음 작업을 골라요"] },
+  여행: { where: "지도 앱, 당일치기 코스, 지역 관광 안내", steps: ["1주차: 가까운 곳 하나를 정해 반나절 코스를 짜 봐요", "2주차: 다녀와서 사진·메모를 남겨요", "3주차: 다음 장소를 정하고 예산·시간을 비교해요"] },
+  마음: { where: "명상 앱, 가이드 음성, 조용한 공간 한 곳", steps: ["1주차: 하루 5분, 같은 시간에 해 봐요", "2주차: 10분으로 늘리고 느낌을 한 줄 적어요", "3주차: 힘든 날에도 쓸 나만의 루틴을 정해요"] },
+  기타: { where: "유튜브 입문 영상, 지역 문화센터, 온라인 커뮤니티", steps: ["1주차: 체험이나 입문 영상으로 감을 잡아요", "2주차: 아주 작은 결과물을 하나 만들어 봐요", "3주차: 기록하고 이어갈지 정해요"] },
+};
+function howToHTML(r) {
+  const h = HOWTO[r.category] || HOWTO.기타, lv = r.level || "입문";
+  return `<div class="howto"><b>내가 먼저 즐겨 보기</b>
+    <div class="muted">${esc(r.name)}은(는) ${esc(lv)} 수준이에요. 처음엔 ${fmtBudget(r.budget)}, 주 ${esc(r.hours ?? "1~3")}시간 정도면 충분해요.</div>
+    <div class="how-sec"><b>① 어디서 시작할까요</b><div class="muted">${esc(h.where)}</div></div>
+    ${(r.items || []).length ? `<div class="how-sec"><b>② 준비물</b><div class="muted">${esc(r.items.join(", "))}</div></div>` : ""}
+    <div class="how-sec"><b>③ 첫 3주 플랜</b><ol class="how-ol">${h.steps.map(x => `<li>${esc(x)}</li>`).join("")}</ol></div>
+    <div class="how-sec"><b>④ 이어가는 팁</b><div class="muted">‘${esc(r.name)}’을(를) 키워드로 기록을 남기고 프로필을 공개하면, 같은 취미를 찾는 메이트가 나를 먼저 찾아올 수 있어요.</div></div>
+    <div class="row2" style="margin-top:8px"><button class="btn small" data-rec-go="${esc(r.name)}">이 취미로 첫 기록 남기기</button></div></div>`;
+}
+const MATE_STOP = new Set(["원데이", "클래스", "입문", "체험", "모임", "도전", "만들기", "하기", "배우기", "동호회", "수업", "운동", "공예", "미술", "독서", "사진", "음악", "요리", "식물", "여행", "게임", "취미", "연습", "라이프", "마음", "학습", "공연", "아웃도어", "기타"]);
+function hobbyTokens(r) {
+  const cur = recPool().find(h => h.name === r.name), cat = hnorm(r.category);
+  const base = String(r.name).split(/[\s·,()/]+/).map(hnorm), rel = ((cur && cur.rel) || []).map(hnorm);
+  return [...new Set([...base, ...rel, hnorm(r.name)])].filter(t => t.length >= 2 && t !== cat && !MATE_STOP.has(t));
+}
+async function findMatesFor(r) {
+  const key = r.name; recState.mateRes[key] = { state: "loading" }; redrawRecOut();
+  try {
+    await Mod.ensure(); try { await Mod.load(); } catch {}
+    mateState.me = await MateApi.getMe(); mateState.links = await MateApi.links();
+    const me = MateApi.myId(), pool = Mod.vis(await MateApi.pool([r.category]), "user_id", "profile").filter(c => c.user_id !== me);
+    pool.forEach(c => { mateState.profMap[c.user_id] = c; if (!mateState.cands.some(x => x.user_id === c.user_id)) mateState.cands.push(c); });
+    const toks = hobbyTokens(r), mine = mySummary(), strong = [], weak = [];
+    pool.forEach(c => {
+      const hit = tagList(c).find(t => { const n = hnorm(t); return n.length >= 2 && toks.some(k => n.includes(k) || k.includes(n)); });
+      const { pct, shared } = similarity(mine, c), n = Number(c.cats && c.cats[r.category]) || 0;
+      if (hit) strong.push({ c, pct, shared, note: `‘${hit}’ 기록을 남겼어요`, w: Number(c.record_count) || 0 });
+      else if (n >= 3) weak.push({ c, pct, shared, note: `같은 ${r.category} 분야 기록이 ${n}개 있어요`, w: n });
+    });
+    const list = strong.sort((a, b) => b.w - a.w).concat(weak.sort((a, b) => b.w - a.w)).slice(0, 3);
+    recState.mateRes[key] = list.length ? { state: "ok", list } : { state: "none" };
+  } catch { recState.mateRes[key] = { state: "err" }; }
+  redrawRecOut();
+}
+function recMatesHTML(r) {
+  const m = recState.mateRes[r.name]; if (!m) return "";
+  if (m.state === "loading") return `<div class="rec-mates"><div class="skeleton"></div></div>`;
+  if (m.state === "ok") return `<div class="rec-mates"><b>‘${esc(r.name)}’을(를) 즐기는 메이트</b><div class="muted" style="margin-bottom:6px">공개 프로필 중 비슷한 기록을 남긴 분이에요 (최대 3명)</div>${m.list.map(x => mateCard(x.c, x.pct, x.shared, `<div class="row2" style="margin-top:8px"><button class="btn small" data-act="view">프로필 보기</button></div>`, x.note)).join("")}</div>`;
+  return `<div class="rec-mates"><div class="tip">${m.state === "err" ? "메이트를 불러오지 못했어요. 잠시 뒤 다시 눌러 주세요. 그동안 먼저 시작해 볼 수 있게 안내해 드릴게요." : `아직 ‘${esc(r.name)}’을(를) 즐기는 공개 메이트가 없어요. 내가 먼저 시작해 볼까요?`}</div>${howToHTML(r)}</div>`;
+}
+function redrawRecOut() { const o = $("#r-out"); if (!o || tab !== "recommend") return; o.innerHTML = recOutHTML(); bindRecOut(); }
+function bindRecOut() {
+  const o = $("#r-out"); if (!o) return;
+  o.querySelectorAll("[data-rec-go]").forEach(b => b.onclick = () => startRecordWith(b.dataset.recGo));
+  o.querySelectorAll("[data-rec-mate]").forEach(b => b.onclick = () => { const r = (recState.results || []).find(x => x.name === b.dataset.recMate); if (r) findMatesFor(r); });
+  bindMate(o);
+}
 const fmtBudget = b => typeof b === "number" ? (b >= 10000 ? `${+(b / 10000).toFixed(1)}만원` : `${b}원`) + " 내외" : esc(b ?? "-");
 function recOutHTML() {
   const note = recState.note ? `<div class="tip">${esc(recState.note)}</div>` : "";
   if (!recState.results) return `<div class="tip">기록 ${Store.cache.length}개를 바탕으로 추천해요. 조건을 고르고 버튼을 눌러 보세요.</div>`;
-  if (!recState.results.length) return note + `<div class="empty">조건에 맞는 취미가 없어요.<br>예산이나 시간을 조금 넓혀보세요.</div>`;
+  if (!recState.results.length) return note + `<div class="empty">조건에 맞는 취미가 없어요.<br>인원·활동성·예산을 조금 넓혀 보세요.</div>`;
   return note + recState.results.map(r => `<div class="card"><div style="display:flex;justify-content:space-between;gap:8px"><b>${esc(r.name)}</b><span class="lvl">${esc(r.level)}</span></div>
     <div class="muted" style="margin-top:4px">${esc(r.reason)}</div>
-    <div class="rec-meta"><span class="chip">예산 ${fmtBudget(r.budget)}</span><span class="chip">주 ${esc(r.hours ?? "-")}시간</span></div>
+    <div class="rec-meta"><span class="chip">예산 ${fmtBudget(r.budget)}</span><span class="chip">주 ${esc(r.hours ?? "-")}시간</span>${(r.fit || []).map(f => `<span class="chip fitc">${esc(f)}</span>`).join("")}</div>
     <div style="font-size:15px"><b>준비물</b> <span class="muted">${esc((r.items || []).join(", "))}</span></div>
-    <div class="row2" style="margin-top:10px"><button class="btn ghost small" data-rec-go="${esc(r.name)}">이 취미로 기록하기</button></div></div>`).join("") + `<div class="muted" style="font-size:15px;margin-top:6px">예산·시간은 분야별로 가늠한 예상값이에요.</div>`;
+    <div class="row2" style="margin-top:10px"><button class="btn ghost small" data-rec-mate="${esc(r.name)}">이 취미를 즐기는 메이트 찾기</button></div>${recMatesHTML(r)}</div>`).join("") + `<div class="muted" style="font-size:15px;margin-top:6px">예산·시간은 분야별로 가늠한 예상값이에요.</div>`;
 }
 function drawRec() {
-  const body = $("#rec-body");
-  const sel = (id, opts, val) => `<select id="${id}">${opts.map(([v, l]) => `<option value="${v}" ${String(val) === String(v) ? "selected" : ""}>${l}</option>`).join("")}</select>`;
-  body.innerHTML = `<div class="card"><b>나에게 맞는 새 취미 찾기</b><div class="muted">${Store.cache.length ? "내 기록" : "기록이 없어서 관심 취미"}${Store.cache.length && Interests.get().length ? "과 관심 취미" : ""}를 바탕으로 골라 드려요</div>
-    <label for="r-budget">시작 예산</label>${sel("r-budget", [["any", "상관없어요"], [10000, "1만원 이하"], [50000, "5만원 이하"], [100000, "10만원 이하"]], recState.budget)}
-    <label for="r-time">쓸 수 있는 시간</label>${sel("r-time", [["any", "상관없어요"], [1, "주 1시간 이하"], [3, "주 3시간 이하"], [5, "주 5시간 이하"]], recState.time)}
-    <div style="height:12px"></div><button class="btn" id="r-go" ${recState.loading ? "disabled" : ""}>${recState.loading ? "찾는 중…" : "추천 받기"}</button></div>
+  const body = $("#rec-body"), p = recState.p; body.className = "";
+  const one = (key, opts) => `<div class="chips" data-one="${key}">${opts.map(([v, l]) => `<span class="chip ${p[key] === v ? "sel" : ""}" data-v="${v}" role="button" tabindex="0">${l}</span>`).join("")}</div>`;
+  const multi = (key, opts) => `<div class="chips" data-multi="${key}">${opts.map(l => `<span class="chip ${p[key].includes(l) ? "sel" : ""}" data-v="${esc(l)}" role="button" tabindex="0">${esc(l)}</span>`).join("")}</div>`;
+  const bar = (id, min, max, val, a, b2, txt) => `<div class="pbar"><input type="range" id="${id}" min="${min}" max="${max}" step="1" value="${val}" aria-valuetext="${esc(txt)}"><div class="pbar-l"><span>${a}</span><span>${b2}</span></div><div class="pbar-v" id="${id}-v">${esc(txt)}</div></div>`;
+  body.innerHTML = `<div class="card"><b>나에게 맞는 새 취미 찾기</b><div class="muted">${Store.cache.length ? "내 기록" : "기록이 없어서 관심 취미"}${Store.cache.length && Interests.get().length ? "과 관심 취미" : ""}에 아래 조건을 더해 골라 드려요. 모르는 건 ‘상관없어요’로 두세요.</div>
+    <label>누구와 즐기고 싶나요?</label>${one("people", PEOPLE_OPTS)}
+    <label for="r-budget">시작 예산 (처음에 쓸 수 있는 금액)</label>${bar("r-budget", 0, BUDGET_STEPS.length - 1, p.budget, "거의 무료", "상관없음", budgetText(p.budget))}
+    <label for="r-time">쓸 수 있는 시간 (일주일 기준)</label>${bar("r-time", 0, HOURS_STEPS.length - 1, p.hours, "주 1시간", "상관없음", hoursText(p.hours))}
+    <label>한 번 할 때 얼마나?</label>${one("sess", SESS_OPTS)}
+    <label>주로 언제 하고 싶나요? <span class="muted">(여러 개 선택)</span></label>${multi("times", TIME_OPTS)}
+    <label for="r-energy">활동 성향</label>${bar("r-energy", 0, 4, p.energy, "정적", "활동적", ENERGY_LABEL[p.energy])}
+    <label>어디서 하고 싶나요?</label>${one("place", PLACE_OPTS)}
+    <label>취미로 얻고 싶은 것 <span class="muted">(여러 개 선택)</span></label>${multi("goals", GOAL_OPTS)}
+    <div style="height:12px"></div><button class="btn" id="r-go" ${recState.loading ? "disabled" : ""}>${recState.loading ? "찾는 중…" : "추천 받기"}</button>
+    ${prefsActive(p) ? `<button class="btn ghost small" id="r-reset" style="margin-top:8px">조건 초기화</button>` : ""}</div>
     <div id="r-out">${recOutHTML()}</div>`;
-  $("#r-budget").onchange = e => recState.budget = e.target.value;
-  $("#r-time").onchange = e => recState.time = e.target.value;
+  const save = () => Prefs.set(p);
+  body.querySelectorAll("[data-one] .chip").forEach(c => { const f = () => { p[c.parentElement.dataset.one] = c.dataset.v; save(); drawRec(); }; c.onclick = f; c.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); f(); } }; });
+  body.querySelectorAll("[data-multi] .chip").forEach(c => { const f = () => { const k = c.parentElement.dataset.multi, i = p[k].indexOf(c.dataset.v); if (i >= 0) p[k].splice(i, 1); else p[k].push(c.dataset.v); save(); drawRec(); }; c.onclick = f; c.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); f(); } }; });
+  const slide = (id, key, textFn) => { const el = $("#" + id); el.oninput = () => { p[key] = +el.value; const t = textFn(p[key]); $("#" + id + "-v").textContent = t; el.setAttribute("aria-valuetext", t); save(); }; };
+  slide("r-budget", "budget", budgetText); slide("r-time", "hours", hoursText); slide("r-energy", "energy", i => ENERGY_LABEL[i]);
   $("#r-go").onclick = runRecommend;
-  body.querySelectorAll("[data-rec-go]").forEach(b => b.onclick = () => startRecordWith(b.dataset.recGo));
+  const rs = $("#r-reset"); if (rs) rs.onclick = () => { recState.p = { ...PREF_DEFAULT, times: [], goals: [] }; Prefs.set(recState.p); drawRec(); };
+  bindRecOut();
 }
 async function runRecommend() {
   recState.loading = true; recState.note = ""; drawRec();
-  const budget = recState.budget === "any" ? null : +recState.budget, hours = recState.time === "any" ? null : +recState.time, profile = withInterests(buildProfile());
+  const pf = recState.p, budget = BUDGET_STEPS[pf.budget], hours = HOURS_STEPS[pf.hours], profile = withInterests(buildProfile());
   let res = null;
   if (sb && session && CFG.RECOMMEND_FUNCTION && navigator.onLine) {
     let quota = "", left = null;
-    try { const { data, error } = await sb.functions.invoke(CFG.RECOMMEND_FUNCTION, { body: { profile, budget, hours, candidates: aiCandidates(profile, budget, hours, Date.now() % 997) } }); if (error) throw error; left = typeof data?.remaining === "number" ? data.remaining : null; res = normalizeRec(data?.items); }
+    try { const { data, error } = await sb.functions.invoke(CFG.RECOMMEND_FUNCTION, { body: { profile, budget, hours, candidates: aiCandidates(profile, budget, hours, Date.now() % 997, pf) } }); if (error) throw error; left = typeof data?.remaining === "number" ? data.remaining : null; res = normalizeRec(data?.items).map(r => ({ ...r, fit: prefFit({ name: r.name, cat: r.category, sub: "", hours: r.hours || 0 }, pf).fit || [] })); }
     catch (e) { res = null; quota = e?.context?.status === 429 ? await quotaKind(e) : ""; }
     if (!res || !res.length) recState.note = quota === "service" ? "지금 AI 이용자가 많아 잠시 쉬고 있어요. 기본 추천으로 보여드려요(내 한도는 그대로예요)." : quota ? "오늘의 AI 추천 한도를 모두 써서 기본 추천으로 보여드려요." : "AI 추천을 불러오지 못해 기본 추천으로 보여드려요.";
     else if (left != null && left <= 2) recState.note = `오늘 AI 추천이 ${left}번 남았어요.`;
   }
-  if (!res || !res.length) res = localRecommend(profile, budget, hours);
-  recState.results = res; recState.loading = false;
+  if (!res || !res.length) res = localRecommend(profile, budget, hours, 0, 6, pf);
+  recState.results = res; recState.mateRes = {}; recState.loading = false;
   if (tab === "recommend" && recState.sub === "rec") drawRec();
 }
 
@@ -978,7 +1152,11 @@ const MateApi = {                                      // Supabase 또는 로컬
   },
   async saveMe(p) {
     const row = { nickname: p.nickname, bio: p.bio, is_public: p.is_public, ...mySummary(), updated_at: new Date().toISOString() };
-    if (this.cloud()) { const { error } = await sb.from("profiles").upsert({ user_id: session.user.id, ...row }, { onConflict: "user_id" }); if (error) throw error; }
+    if (this.cloud()) {                                 // upsert는 user_id까지 UPDATE하려 해서 권한 오류가 나므로, 수정 → 없으면 추가 순서로 저장
+      const uid = session.user.id, { data, error } = await sb.from("profiles").update(row).eq("user_id", uid).select("user_id");
+      if (error) throw error;
+      if (!data || !data.length) { const { error: e2 } = await sb.from("profiles").insert({ user_id: uid, ...row }); if (e2) throw e2; }
+    }
     else jset("kk_mate_profile", { user_id: "me", ...row });
     return { user_id: this.myId(), ...row };
   },
@@ -1052,8 +1230,8 @@ async function renderMate() {
       mateState.profMap = { ...known, ...Object.fromEntries(extra.map(c => [c.user_id, c])) };
       loadThreads().then(() => { if (tab === "mate" && !mateState.dmPeer) { const ch = $("#m-dmchip"); if (ch) ch.textContent = dmChipText(); } });
     }
-    mateState.err = "";
-  } catch { mateState.err = "불러오지 못했어요. 잠시 후 다시 시도해 주세요."; }
+    mateState.err = ""; mateState.errDetail = "";
+  } catch (e) { mateState.err = "불러오지 못했어요. 잠시 후 다시 시도해 주세요."; mateState.errDetail = [e?.code || e?.status, e?.message || String(e || "")].filter(Boolean).join(" · ").slice(0, 160); }
   drawMate();
 }
 function linkState(uid) {
@@ -1097,7 +1275,7 @@ function bindMate(root) {
       if (act === "cancel") { await MateApi.del(uid, "request"); toast("신청을 취소했어요"); }
       mateState.links = await MateApi.links();
       $("#modal-root").innerHTML = "";
-      drawMate();
+      if (tab === "mate") drawMate(); else redrawRecOut();
     } catch (e) { b.disabled = false; toast(e?.code === "42501" ? "지금은 신청할 수 없어요. 대기 중 신청은 10개까지, 상대와 나 모두 공개 프로필이어야 해요." : "처리하지 못했어요. 다시 시도해 주세요.", 3500); }
   });
 }
@@ -1131,7 +1309,7 @@ function openProfileForm(done) {
       if (!me.user_id && !is_public) { msg.textContent = "프로필 공개에 동의해야 메이트 기능을 쓸 수 있어요."; return; }
       const btn = $("#m-save", r); btn.disabled = true;
       try { mateState.me = await MateApi.saveMe({ nickname, bio, is_public }); close(); toast("프로필을 저장했어요"); typeof done === "function" ? done() : renderMate(); }
-      catch (e) { btn.disabled = false; msg.textContent = modErr(e) || "저장하지 못했어요. 다시 시도해 주세요."; }
+      catch (e) { btn.disabled = false; msg.textContent = modErr(e) || ("저장하지 못했어요. 다시 시도해 주세요." + (e?.message ? ` (${[e.code, e.message].filter(Boolean).join(" · ").slice(0, 100)})` : "")); }
     };
   });
 }
@@ -1147,16 +1325,15 @@ function drawMate() {
   const S = mateState, me = S.me;
   if (S.sub === "group" && groupState.openId) return drawGroupDetail();
   if (S.sub === "dm" && S.dmPeer && me) return drawDmRoom();
-  if (S.err) { view.innerHTML = `<h2>취향 메이트</h2><div class="err">${esc(S.err)}<div class="row"><button class="btn small" id="m-retry">다시 시도</button></div></div>`; $("#m-retry").onclick = renderMate; return; }
+  if (S.err) { view.innerHTML = `<h2>취향 메이트</h2><div class="err">${esc(S.err)}${S.errDetail ? `<div class="muted" style="font-size:13px;margin-top:6px;word-break:break-all">원인: ${esc(S.errDetail)}</div>` : ""}<div class="row"><button class="btn small" id="m-retry">다시 시도</button></div></div>`; $("#m-retry").onclick = renderMate; return; }
   const demo = !MateApi.cloud() ? `<div class="tip">데모 모드예요. 샘플 사용자와 이 기기에만 저장되는 신청·모임으로 체험할 수 있어요.</div>` : "";
   const incoming = S.links.filter(l => l.kind === "request" && l.to_user === MateApi.myId() && l.status === "pending").length;
   const profileCard = me ? `<div class="card" style="display:flex;justify-content:space-between;gap:10px;align-items:center"><div><b>${esc(me.nickname)}</b><div class="muted">${esc(me.bio || "소개를 적어보세요")}</div>
       <div class="muted">${me.is_public ? "공개 중" : "비공개 · 다른 사람에게 보이지 않아요"}</div></div><button class="btn ghost small" id="m-edit">편집</button></div>` : "";
   view.innerHTML = `<h2>취향 메이트</h2>${demo}${profileCard}
-    <div class="chips"><span class="chip ${S.sub === "find" ? "sel" : ""}" data-ms="find">메이트 찾기</span><span class="chip ${S.sub === "mine" ? "sel" : ""}" data-ms="mine">내 메이트${incoming ? ` · 신청 ${incoming}` : ""}</span><span class="chip ${S.sub === "dm" ? "sel" : ""}" data-ms="dm" id="m-dmchip">${dmChipText()}</span><span class="chip ${S.sub === "group" ? "sel" : ""}" data-ms="group">모임</span></div>
-    <div style="text-align:right"><button class="btn ghost small" id="m-blocks">차단 목록${Mod.blocks.size ? " " + Mod.blocks.size : ""}</button></div>
+    <div class="chips"><span class="chip ${S.sub === "find" ? "sel" : ""}" data-ms="find">메이트 찾기</span><span class="chip ${S.sub === "mine" ? "sel" : ""}" data-ms="mine">내 메이트${incoming ? ` · 신청 ${incoming}` : ""}</span><span class="chip ${S.sub === "dm" ? "sel" : ""}" data-ms="dm" id="m-dmchip">${dmChipText()}</span><span class="chip ${S.sub === "group" ? "sel" : ""}" data-ms="group">모임</span><span class="chip" id="m-blocks" role="button" tabindex="0">차단 목록${Mod.blocks.size ? " " + Mod.blocks.size : ""}</span></div>
     <div id="m-body"></div>`;
-  $("#m-blocks").onclick = openBlockList;
+  $("#m-blocks").onclick = openBlockList; $("#m-blocks").onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openBlockList(); } };
   if (me) $("#m-edit").onclick = openProfileForm;
   view.querySelectorAll("[data-ms]").forEach(c => c.onclick = () => {
     S.sub = c.dataset.ms; groupState.openId = null; S.dmPeer = null; stopDm();
@@ -2024,11 +2201,11 @@ function avatarHTML(cls = "") {
   return `<span class="avatar ${cls}">${src ? `<img src="${src}" alt="프로필 사진">` : `<b>${esc(ini)}</b>`}</span>`;
 }
 function paintAvatarBtn() {}
-function avatarFromFile(file) {                        // 정사각형으로 가운데를 잘라 256px
+function avatarFromFile(file) {                        // 정사각형으로 가운데를 잘라 512px
   return new Promise((res, rej) => {
     const img = new Image(), fr = new FileReader(); fr.onerror = rej;
-    fr.onload = () => { img.onload = () => { const side = Math.min(img.width, img.height), c = document.createElement("canvas"); c.width = c.height = 256;
-      c.getContext("2d").drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, 256, 256); res(c.toDataURL("image/jpeg", 0.85)); }; img.onerror = rej; img.src = fr.result; };
+    fr.onload = () => { img.onload = () => { const side = Math.min(img.width, img.height), c = document.createElement("canvas"); c.width = c.height = 512;
+      const x = c.getContext("2d"); x.imageSmoothingQuality = "high"; x.drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, 512, 512); res(c.toDataURL("image/jpeg", 0.92)); }; img.onerror = rej; img.src = fr.result; };
     fr.readAsDataURL(file);
   });
 }
@@ -2040,13 +2217,13 @@ function streakDays(recs) {                            // 오늘(없으면 어�
 const myState = { seg: "feed", range: "month", off: 0, shown: 30 };
 function renderMyPage() {
   const recs = Store.cache, hobbies = new Set(recs.map(r => r.category)).size, name = Profile.name() || "낙낙이", bio = Profile.bio();
-  view.innerHTML = `<div class="my-head">${avatarHTML("big")}
+  view.innerHTML = `<div class="two my2"><div class="col side"><div class="my-head">${avatarHTML("big")}
       <div class="my-stats"><div><b>${recs.length}</b><span>기록</span></div><div><b>${hobbies}</b><span>취미 분야</span></div><div><b>${streakDays(recs)}</b><span>연속 기록일</span></div></div></div>
     <div class="my-name"><b>${esc(name)}</b>${bio ? `<p>${esc(bio)}</p>` : `<p class="muted">소개를 적어 보세요</p>`}</div>
     <div class="row2"><button class="btn ghost small" id="my-edit">프로필 편집</button><button class="btn ghost small" id="my-new">+ 오늘의 기록</button></div>
     <button class="btn taste" id="my-taste">취향 결산 리포트 보기</button>
-    <div class="seg" role="tablist"><button class="${myState.seg === "feed" ? "on" : ""}" data-seg="feed" role="tab">내 기록</button><button class="${myState.seg === "set" ? "on" : ""}" data-seg="set" role="tab">설정</button></div>
-    <div id="my-body"></div>`;
+    </div><div class="col main2"><div class="seg" role="tablist"><button class="${myState.seg === "feed" ? "on" : ""}" data-seg="feed" role="tab">내 기록</button><button class="${myState.seg === "set" ? "on" : ""}" data-seg="set" role="tab">설정</button></div>
+    <div id="my-body"></div></div></div>`;
   $("#my-edit").onclick = openProfileEdit; $("#my-new").onclick = () => go("record"); $("#my-taste").onclick = openYearReport;
   view.querySelectorAll("[data-seg]").forEach(b => b.onclick = () => { myState.seg = b.dataset.seg; renderMyPage(); });
   myState.seg === "feed" ? drawMyFeed() : drawMySettings();
@@ -2175,7 +2352,7 @@ function drawMySettings() {
     <div class="card" id="st-int-card"></div>
     <div class="card" id="st-hb-card"></div>
     <div class="card"><b>일기 말투</b><div class="muted">AI·내장 분석이 일기를 쓸 때 기본으로 쓰는 말투예요</div>
-      <div class="chips" id="st-tone">${Object.entries(TONES).map(([k, v]) => `<span class="chip ${k === tone ? "sel" : ""}" data-tone="${k}">${v}</span>`).join("")}</div></div>
+      <div class="chips" id="st-tone">${Object.entries(TONES).map(([k, v]) => `<span class="chip ${k === tone ? "sel" : ""}" data-tone="${k}">${v}</span>`).join("")}</div><div id="st-tone-ex">${toneExHTML(tone)}</div></div>
     <div class="card"><b>취향 결산 리포트</b><div class="muted">한 해의 취미를 한눈에 돌아봐요</div>
       <div style="height:10px"></div><button class="btn ghost small" id="st-report">취향 결산 리포트 보기</button></div>
     <div class="card"><b>바로가기</b><div class="list">
@@ -2187,19 +2364,19 @@ function drawMySettings() {
     <p class="muted" style="text-align:center">KNOCKKNOCK · 온글잎 박다현체</p>`;
   $("#st-logout").onclick = () => signOut();
   drawMateSetting($("#st-mate-card")); drawInterestSetting($("#st-int-card")); drawHobbyDictSetting($("#st-hb-card"));
-  body.querySelectorAll("#st-tone [data-tone]").forEach(c => c.onclick = () => { localStorage.setItem("kk_tone", c.dataset.tone); body.querySelectorAll("#st-tone .chip").forEach(x => x.classList.toggle("sel", x === c)); toast("말투를 바꿨어요"); });
+  body.querySelectorAll("#st-tone [data-tone]").forEach(c => c.onclick = () => { localStorage.setItem("kk_tone", c.dataset.tone); $("#st-tone-ex").innerHTML = toneExHTML(c.dataset.tone); body.querySelectorAll("#st-tone .chip").forEach(x => x.classList.toggle("sel", x === c)); toast("말투를 바꿨어요"); });
   $("#st-report").onclick = openYearReport; $("#st-notif").onclick = openNotifCenter; $("#st-block").onclick = openBlockList;
   $("#st-admin").onclick = openAdminReports; Admin.check().then(ok => { const b = $("#st-admin"); if (b) b.hidden = !ok; });
   const dl = $("#st-del"); if (dl) dl.onclick = openDeleteAccount;
   const w = $("#st-wipe"); if (w) w.onclick = () => modal(`<h2>모든 기록을 삭제할까요?</h2><p class="muted">이 기기에 저장된 기록·초안·프로필이 모두 지워지고 되돌릴 수 없어요.</p>
     <div class="stack"><button class="btn" id="wp-yes" style="background:var(--warn)">삭제</button><button class="btn ghost" id="wp-no">취소</button></div>`, (r, close) => {
     $("#wp-no", r).onclick = close;
-    $("#wp-yes", r).onclick = () => { ["kk_records", "kk_favcats", "kk_interests", "kk_avatar_orig", "kk_draft", "kk_draft_history", "kk_name", "kk_bio", "kk_avatar", "kk_mate_profile", "kk_mate_links", "kk_groups_db", "kk_blocks", "kk_reports", "kk_notifs", "kk_dm", "kk_admin_demo", "kk_hobbies", "kk_tone"].forEach(k => localStorage.removeItem(k));
+    $("#wp-yes", r).onclick = () => { ["kk_records", "kk_favcats", "kk_interests", "kk_avatar_orig", "kk_draft", "kk_draft_history", "kk_name", "kk_bio", "kk_avatar", "kk_mate_profile", "kk_mate_links", "kk_groups_db", "kk_blocks", "kk_reports", "kk_notifs", "kk_recprefs", "kk_dm", "kk_admin_demo", "kk_hobbies", "kk_tone"].forEach(k => localStorage.removeItem(k));
       Store.cache = []; Hobby.custom = []; draft = newDraft(); Mod.blocks = new Map(); close(); toast("삭제했어요"); render(); };
   });
 }
 /* ---------- 사진 위치·크기 조절 ---------- */
-function openCropper(src) {                            // -> 256px 정사각 JPEG dataURL 또는 null(취소)
+function openCropper(src) {                            // -> 512px 정사각 JPEG dataURL 또는 null(취소)
   return new Promise(res => {
     const S = 260, ov = document.createElement("div"); ov.className = "crop-ov"; ov.setAttribute("role", "dialog"); ov.setAttribute("aria-label", "사진 위치·크기 조절");
     ov.innerHTML = `<div class="crop-box"><h3>사진 위치·크기 조절</h3><p class="muted">끌어서 위치를, 슬라이더로 크기를 맞춰 보세요</p>
@@ -2223,8 +2400,8 @@ function openCropper(src) {                            // -> 256px 정사각 JPE
     z.oninput = paint;
     $("#c-no", ov).onclick = () => done(null);
     $("#c-ok", ov).onclick = () => {
-      const s = sc(), left = S / 2 - w * s / 2 + ox, top = S / 2 - h * s / 2 + oy, c = document.createElement("canvas"); c.width = c.height = 256;
-      c.getContext("2d").drawImage(img, -left / s, -top / s, S / s, S / s, 0, 0, 256, 256); done(c.toDataURL("image/jpeg", 0.85));
+      const s = sc(), left = S / 2 - w * s / 2 + ox, top = S / 2 - h * s / 2 + oy, c = document.createElement("canvas"); c.width = c.height = 512;
+      const x = c.getContext("2d"); x.imageSmoothingQuality = "high"; x.drawImage(img, -left / s, -top / s, S / s, S / s, 0, 0, 512, 512); done(c.toDataURL("image/jpeg", 0.92));
     };
     $("#c-ok", ov).focus();
   });
@@ -2240,7 +2417,7 @@ function bindAvatarEditor(r, st, onChange) {          // st: {avatar: undefined|
   $("#pf-pick", r).onclick = () => $("#pf-file", r).click();
   $("#pf-file", r).onchange = async e => {
     const f = e.target.files[0]; e.target.value = ""; if (!f) return;
-    try { const orig = await downscale(f); const out = await openCropper(orig); if (out) { st.avatar = out; st.orig = orig; paint(); } }
+    try { const orig = await downscale(f, 1280, 0.9); const out = await openCropper(orig); if (out) { st.avatar = out; st.orig = orig; paint(); } }
     catch { $("#pf-msg", r).textContent = "사진을 불러오지 못했어요."; }
   };
   $("#pf-adj", r).onclick = async () => { const src = st.orig || localStorage.getItem("kk_avatar_orig") || cur(); if (!src) return; const out = await openCropper(src); if (out) { st.avatar = out; if (!st.orig && src !== cur()) st.orig = src; paint(); } };
