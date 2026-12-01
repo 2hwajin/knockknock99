@@ -57,19 +57,29 @@ Deno.serve(async (req) => {
       },
       body: JSON.stringify({
         model: MODEL,
-        max_tokens: 1500,
+        max_tokens: 3000,
         system: SYSTEM,
         messages: [{ role: "user", content: `<user_input>\n${JSON.stringify(summary)}\n</user_input>` }],
       }),
     });
-    if (!r.ok) return json({ error: "upstream " + r.status }, 502);
+    if (!r.ok) {
+      const detail = (await r.text().catch(() => "")).slice(0, 300);
+      console.error("anthropic upstream", r.status, detail);               // Supabase 로그에서 원인(키·크레딧·모델명)을 확인할 수 있게 남김
+      return json({ error: "upstream " + r.status, detail }, 502);
+    }
     const out = await r.json();
     const text: string = out?.content?.find((c: { type: string }) => c.type === "text")?.text ?? "";
     const m = text.match(/\{[\s\S]*\}/);
-    if (!m) return json({ error: "bad model output" }, 502);
+    let parsed: { items?: unknown[] } | null = null;
+    try { parsed = m ? JSON.parse(m[0]) : null; } catch { parsed = null; }
+    if (!parsed) {
+      const detail = `stop=${out?.stop_reason ?? "?"} blocks=${(out?.content ?? []).map((c: { type: string }) => c.type).join(",") || "none"} text=${text.slice(0, 160)}`;
+      console.error("bad model output", detail);                              // 로그에서 모델이 실제로 뭘 돌려줬는지 확인
+      return json({ error: "bad model output", detail }, 502);
+    }
     const byName = new Map(cands.map((c) => [c.name, c]));
     const seen = new Set<string>();
-    const items = (JSON.parse(m[0]).items ?? [])
+    const items = ((parsed.items ?? []) as any[])
       .filter((i: { name?: string }) => i?.name && byName.has(i.name) && !seen.has(i.name) && seen.add(i.name))   // 후보 밖 이름은 버림(환각 방지)
       .slice(0, 6)
       .map((i: { name: string; level?: string; items?: unknown[]; reason?: string }) => {

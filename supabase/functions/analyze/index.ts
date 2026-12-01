@@ -68,14 +68,18 @@ Deno.serve(async (req) => {
         "x-api-key": Deno.env.get("ANTHROPIC_API_KEY") ?? "",
         "anthropic-version": "2023-06-01",
       },
-      body: JSON.stringify({ model: MODEL, max_tokens: 500, system: SYSTEM, messages: [{ role: "user", content }] }),
+      body: JSON.stringify({ model: MODEL, max_tokens: 2000, system: SYSTEM, messages: [{ role: "user", content }] }),
     });
-    if (!r.ok) return json({ error: "upstream " + r.status }, 502);
+    if (!r.ok) {
+      const detail = (await r.text().catch(() => "")).slice(0, 300);
+      console.error("anthropic upstream", r.status, detail);               // Supabase 로그에서 원인(키·크레딧·모델명)을 확인할 수 있게 남김
+      return json({ error: "upstream " + r.status, detail }, 502);
+    }
 
     const out = await r.json();
     const text: string = out?.content?.find((c: { type: string }) => c.type === "text")?.text ?? "";
     const m = text.match(/\{[\s\S]*\}/);
-    if (!m) return json({ error: "bad model output" }, 502);
+    if (!m) { const detail = `stop=${out?.stop_reason ?? "?"} text=${String(text).slice(0, 160)}`; console.error("bad model output", detail); return json({ error: "bad model output", detail }, 502); }
     const p = JSON.parse(m[0]);
 
     const tags = [...new Set((Array.isArray(p.tags) ? p.tags : []).map((t: unknown) => String(t).replace(/^#/, "").trim()).filter(Boolean))].slice(0, 5);

@@ -366,9 +366,9 @@ async function analyze({ keywords, memo, photo }) {
     if (error) {
       if (error.context?.status === 429) return { ...localAnalyze({ keywords, memo }), quota: await quotaKind(error) };   // 일일 한도 초과 -> 간이 분석으로 대체
       // 네트워크가 아닌 서버 오류(함수 미배포·API 키·모델 오류 등)는 기록을 막지 않고 간이 분석으로 대체하고 원인을 보여 줍니다
-      let why = ""; try { const j = await error.context.clone().json(); why = j?.error || j?.message || ""; } catch { try { why = await error.context.clone().text(); } catch {} }
+      let why = ""; try { const j = await error.context.clone().json(); why = [j?.error || j?.message || "", j?.detail || ""].filter(Boolean).join(" / "); } catch { try { why = await error.context.clone().text(); } catch {} }
       const st = error.context?.status; console.warn("AI function error", st, why, error);
-      return { ...localAnalyze({ keywords, memo }), fallback: `${st ? "상태 " + st : error.name || "연결 실패"}${why ? " · " + String(why).slice(0, 80) : ""}` };
+      return { ...localAnalyze({ keywords, memo }), fallback: `${st ? "상태 " + st : error.name || "연결 실패"}${why ? " · " + String(why).slice(0, 220) : ""}` };
     }
     aiRemaining = typeof data?.remaining === "number" ? data.remaining : null;
     return normalizeAI(data);
